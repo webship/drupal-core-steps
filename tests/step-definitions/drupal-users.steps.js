@@ -156,6 +156,25 @@ function uidFromPeopleHtml(html, username) {
 }
 
 /**
+ * The text to type into the People listing's "Name or email contains" filter
+ * to find `username`.
+ *
+ * The filter is a LIKE match, and "_" and "%" are LIKE wildcards. Some
+ * database drivers no longer find a name with an underscore through it (Drupal
+ * 11.5 on SQLite lists "No people available." for "temporary_member"), so a
+ * name with "_", "%" or "\" is looked up by its longest part without them.
+ * The listing still has to show the account: `uidFromPeopleHtml` then matches
+ * the whole name.
+ *
+ * @param {string} username
+ * @returns {string}
+ */
+function peopleFilterTerm(username) {
+  if (!/[_%\\]/.test(username)) return username;
+  return username.split(/[_%\\]+/).reduce((longest, part) => (part.length > longest.length ? part : longest), '');
+}
+
+/**
  * The uid of an existing account, found through the People listing's name
  * filter, or null.
  *
@@ -164,7 +183,7 @@ function uidFromPeopleHtml(html, username) {
  * @returns {Promise<string|null>}
  */
 async function findUid(world, username) {
-  const url = joinUrl(world.launchUrl, `/admin/people?user=${encodeURIComponent(username)}`);
+  const url = joinUrl(world.launchUrl, `/admin/people?user=${encodeURIComponent(peopleFilterTerm(username))}`);
   const response = await world.page.request.get(url, { failOnStatusCode: false });
   if (response.status() !== 200) {
     throw friendly({
@@ -288,4 +307,4 @@ Given(/^(I |we )*delete (?:the )?testing users$/, async function (pronounCase) {
   this.attach(`testing users: removed ${removed.length ? removed.join(', ') : 'none'}`);
 });
 
-module.exports = { provisionableUsers, adminHandle, uidFromPeopleHtml };
+module.exports = { provisionableUsers, adminHandle, uidFromPeopleHtml, peopleFilterTerm };

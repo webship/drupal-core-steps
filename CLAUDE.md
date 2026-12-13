@@ -11,7 +11,7 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 Run from the repository root.
 
 ```bash
-tests/seed/build-site.sh 11   # build the fixture site with DDEV (or 12)
+tests/seed/build-site.sh 11   # build the fixture site with DDEV (or 11.4, 11.5, 12; DRUPAL_DB=sqlite for SQLite)
 npm test                      # the suite (LAUNCH_URL=http://drupal-core-steps-site.ddev.site)
 npm run test:dry              # --dry-run: undefined and ambiguous steps, no browser
 npm run test:examples         # JSDoc examples and feature steps against the definitions, no browser

@@ -422,10 +422,10 @@ Then no request to "**/google-analytics.com/**" should have been made
 
 ## Running this repository's own suite
 
-The repository is a working webship-js project. Its features run against a Drupal site that [DDEV](https://ddev.com/) builds in `drupal/`: a Standard profile installation, the accounts of the users registry, and a small set of fixtures. Only `drupal/.ddev/config.yaml` is committed; the code base is created for each run. `tests/seed/build-site.sh` is the whole build, and CI runs the same script for Drupal 11 and for Drupal 12.
+The repository is a working webship-js project. Its features run against a Drupal site that [DDEV](https://ddev.com/) builds in `drupal/`: a Standard profile installation, the accounts of the users registry, and a small set of fixtures. Only `drupal/.ddev/config.yaml` is committed; the code base is created for each run. `tests/seed/build-site.sh` is the whole build, and CI runs the same script for Drupal 11.4 and Drupal 12 (the whole suite) and for Drupal 11.5 on SQLite (the provisioning feature). The script takes a major (`11`, `12`) or a minor (`11.4`, `11.5`); `DRUPAL_DB=sqlite` installs on SQLite.
 
 ```bash
-tests/seed/build-site.sh 11        # or: tests/seed/build-site.sh 12
+tests/seed/build-site.sh 11        # or: tests/seed/build-site.sh 11.4, 11.5, 12
 npm install
 npx playwright install --with-deps chromium
 LAUNCH_URL=http://drupal-core-steps-site.ddev.site npm test                   # Drupal 11
