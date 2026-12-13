@@ -10,10 +10,11 @@ Feature: Contact form
     When I submit the contact form with subject "A question" and message "Where are the docs?"
     Then I should see "Your message has been sent."
 
-  @drupal11
-
-  Scenario: An empty subject is refused before anything is sent
+  # The browser refuses the form where it validates it; a form with HTML5
+  # validation switched off goes to the server, which answers with an error.
+  # The step accepts either.
+  Scenario: An empty subject is refused
     Given I am not logged in
     And I am on "/contact"
     When I submit the contact form with subject "" and message ""
-    Then the "Subject" field should block submission as required
+    Then the "Subject" field should be refused as required

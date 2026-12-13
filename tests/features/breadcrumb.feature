@@ -1,20 +1,18 @@
 Feature: Breadcrumb trail
-  As a visitor
+  As a site user
   I want a breadcrumb on interior pages and none where there is no trail
   So that navigation context matches where I actually am
 
-  @drupal11
-
+  # Visitors see no breadcrumb under the Default Admin theme a Standard install
+  # uses from 11.5, so these scenarios read the trail as an administrator.
   Scenario: An interior page renders a breadcrumb
-    Given I am an anonymous user
-    And I am on the login page
+    Given I am a logged in user with the "admin" user
+    And I go to "/admin/config/system/site-information"
     Then I should see the breadcrumb
-    And ".breadcrumb" should be visible
-
-  @drupal11
+    And the breadcrumb should start at the front page
 
   Scenario: The front page renders no breadcrumb
-    Given I am an anonymous user
+    Given I am a logged in user with the "admin" user
     And I am on the homepage
     Then I should be on the front page
     And I should not see the breadcrumb

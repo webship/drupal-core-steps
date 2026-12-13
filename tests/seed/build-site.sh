@@ -8,7 +8,8 @@
 #   tests/seed/build-site.sh 11     Drupal 11, the latest minor (the default)
 #   tests/seed/build-site.sh 11.4   Drupal 11.4
 #   tests/seed/build-site.sh 11.5   Drupal 11.5
-#   tests/seed/build-site.sh 12     Drupal 12
+#   tests/seed/build-site.sh 12     Drupal 12, the latest minor
+#   tests/seed/build-site.sh 12.0   Drupal 12.0
 #
 # Environment:
 #   DRUPAL_SITE_DIR    where the site is built (default: drupal/ in this repository)
@@ -39,17 +40,22 @@ case "$VERSION" in
     STABILITY="stable"
     DRUSH="drush/drush"
     ;;
-  12)
+  12|12.[0-9]*)
     # Drupal 12 needs PHP 8.5, which DDEV supports from version 1.25.
     PHP_VERSION="8.5"
     PROJECT_TYPE="drupal12"
-    TEMPLATE="drupal/recommended-project:^12"
-    STABILITY="${DRUPAL_12_STABILITY:-beta}"
-    # No stable Drush release supports Drupal 12 yet.
+    if [ "$VERSION" = "12" ]; then
+      TEMPLATE="drupal/recommended-project:^12"
+    else
+      TEMPLATE="drupal/recommended-project:~$VERSION.0"
+    fi
+    STABILITY="${DRUPAL_12_STABILITY:-stable}"
+    # No stable Drush release supports Drupal 12 yet, and Drush 15 answers
+    # only to "dr", which "ddev drush" does not call.
     DRUSH="${DRUPAL_12_DRUSH:-drush/drush:14.x-dev}"
     ;;
   *)
-    echo "Usage: $0 [11|11.<minor>|12]" >&2
+    echo "Usage: $0 [11|11.<minor>|12|12.<minor>]" >&2
     exit 2
     ;;
 esac
@@ -73,7 +79,8 @@ if [ ! -f composer.json ]; then
   ddev composer create-project "$TEMPLATE" --stability="$STABILITY" --no-interaction
 fi
 if [ "$MAJOR" = "12" ]; then
-  # Drush 14 and its dependencies are development versions for now.
+  # Drush 14 and some of the contributed modules below are development
+  # versions for now.
   ddev composer config minimum-stability dev
   ddev composer config prefer-stable true
 fi
@@ -119,8 +126,11 @@ else
   ddev composer require drupal/contact drupal/search --no-interaction
   ddev drush pm:install layout_builder media media_library contact search --yes
   ddev drush pm:install search_node --yes || true
-  ddev drush php:script seed/drupal-12-site.php
 fi
+# What the Standard install of this version lacks: Tags from 11.5, the content
+# types and the media type on 12. The script reads the site and adds only what
+# is missing.
+ddev drush php:script seed/standard-config.php
 ddev drush role:perm:add anonymous 'search content'
 ddev drush role:perm:add authenticated 'search content'
 

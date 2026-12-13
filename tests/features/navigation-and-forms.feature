@@ -19,14 +19,14 @@ Feature: Navigation module and the node form
     When I choose the "Edit" action in the top bar
     Then "#edit-title-0-value" should have value "Sample article"
 
-  # The browser validates the form on Drupal 11. Drupal 12 switches HTML5
-  # validation off and lets the server answer: see drupal-12.feature.
-  @drupal11
-  Scenario: The browser refuses a node form with an empty title
+  # The browser validates the node form on 11.x; Drupal 12 switches HTML5
+  # validation off and lets the server answer. The step accepts either.
+  Scenario: A node form with an empty title is refused
     Given I am a logged in user with the "admin" user
     And I am adding a "page"
     When I try to save the content
-    Then the "Title" field should block submission as required
+    Then the "Title" field should be refused as required
+    And I should not see a status message
 
   Scenario: The node form saves through the Save button
     Given I am a logged in user with the "admin" user
@@ -62,3 +62,12 @@ Feature: Navigation module and the node form
     And I fill in "Authored by" with "revi"
     And I choose the "reviewer_with_a_long_name" autocomplete suggestion
     Then "#edit-uid-0-target-id" should have value "reviewer_with_a_long_name (4)"
+
+  # Vertical tabs on 11.x, collapsible details on Drupal 12: the step opens
+  # the section either way.
+  Scenario: A section of the node form opens by its title
+    Given I am a logged in user with the "admin" user
+    And I am adding an "article"
+    When I open the "URL alias" vertical tab
+    Then "#edit-path-0-alias" should be visible
+    And the checkbox labeled "Published" should be checked

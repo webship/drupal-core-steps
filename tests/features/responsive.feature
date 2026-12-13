@@ -3,13 +3,11 @@ Feature: Responsive rendering
   I want core's pages to keep rendering across viewport widths
   So that a layout regression at one breakpoint is caught
 
-  @drupal11
-
-  Scenario Outline: The front page renders at every breakpoint
+  Scenario Outline: A content page renders at every breakpoint
     Given I am an anonymous user
-    And I am on the homepage
+    And I am on "/sample-article"
     When I set the viewport to the "<breakpoint>" breakpoint
-    Then I should be on the front page
+    Then I should see the page title "Sample article"
     And the page should have a main landmark
 
     Examples:

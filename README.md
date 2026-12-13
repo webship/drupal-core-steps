@@ -151,7 +151,7 @@ use every step of the pack, against the site the build script makes.
 
 | | Version | Notes |
 | --- | --- | --- |
-| Drupal | 11 and 12 | The same features run on both in CI. A scenario that cannot apply to one of them carries the tag `@drupal11` or `@drupal12`. |
+| Drupal | ~11.4.0, ~11.5.0 and ~12.0.0 | The same features run on all three in CI, with no scenario tagged for a version. From 11.5 the Standard profile installs Default Admin as the only theme and makes an administration page the front page; the steps read what each site shows instead of assuming either. A project's own scenario that cannot apply to a version may still carry the tag `@drupal11` or `@drupal12`. |
 | Themes | any | The steps read what core states (see [How the steps find things](#how-the-steps-find-things)); core's themes need no configuration, another theme may need a few named selectors. |
 | webship-js | 2.0.6 or later | |
 | Node.js | 24 or later | |
@@ -166,14 +166,14 @@ use every step of the pack, against the site the build script makes.
 | Named pages and forms | `I am on the login page` (also: password reset, registration, search, contact, administration, content overview, people, modules, appearance, status report, add content, my account, site information), `I should (not) see the login form` |
 | Page state | `I should (not) be on the front page`, `I should (not) be on an admin page`, `I should be on an "article" page`, `I should see the page title "…"`, `I should be on the access denied page`, `I should be on the 404 page` |
 | Messages | `I should see a status message "…"`, `I should see a warning message`, `I should (not) see an error message`, `I should see a login error "…"` |
-| Content | `I am adding an "article"`, `I create an "article" content item titled "…"`, `I save the content`, `I try to save the content`, `the "Title" field should block submission as required`, `I view / edit / delete the content item I created`, `the content item should be published`, `the "Article" content type should exist` |
+| Content | `I am adding an "article"`, `I create an "article" content item titled "…"`, `I save the content`, `I try to save the content`, `the "Title" field should block submission as required`, `the "Title" field should be refused as required`, `I view / edit / delete the content item I created`, `the content item should be published`, `the "Article" content type should exist` |
 | Forms | `I open the "Menu settings" form section` (vertical tabs or collapsible details), `I submit by id "edit-submit"`, `I confirm the deletion`, `the checkbox labeled "Published" should be checked`, `I wait for the AJAX requests to finish`, `I wait out the form time limit` |
 | Rich text editor (CKEditor 5) | `I fill in the rich text editor field "Body" with "…"`, `I click on "Bold" command button in the rich text editor field "Body"`, `I fill in the link URL "…"`, `the rich text editor field "Body" should contain "…"` |
 | Media library | `I open the "field_media" media library`, `I select the media "Sample image"`, `I insert the selected media` |
 | Layout Builder | `I open the layout of the content item I am viewing`, `I add a "Two column" section at the end of the layout`, `I save the layout`, `the layout should have 2 sections`, `I discard the layout changes`, `I revert the layout to the default` |
 | Content moderation | `the moderation state should be "Draft"`, `I change the moderation state to "Published"` |
 | Listings | `I should see the "Edit" operation for the "Sample article" content`, `I open the "Delete" operation in the "Sample article" row`, `I should see an empty listing` |
-| Administration UI | `I should see the navigation sidebar`, `the navigation sidebar should list "Content"`, `the top bar should offer the "Edit" action`, `I should see the toolbar`, `I should see the breadcrumb`, `"Home" should be in the breadcrumb`, `I should see the local tasks` |
+| Administration UI | `I should see the navigation sidebar`, `the navigation sidebar should list "Content"`, `the top bar should offer the "Edit" action`, `I should see the toolbar`, `I should see the breadcrumb`, `"Home" should be in the breadcrumb`, `the breadcrumb should start at the front page`, `I should see the local tasks` |
 | Site structure | `the "node" module should be installed`, `the default theme should be "Olivero"`, `the "Main navigation" menu should contain "Home"`, `the front page path should be "/node"`, `I create a "tags" taxonomy term named "…"`, `I delete the "tags" taxonomy term named "…"`, `I add a menu link titled "…" to "…" in the "main" menu`, `I delete the menu link titled "…" from the "main" menu` |
 | Status report | `the status report should have no errors`, `the status report should count at most 3 warnings`, `the status report should list the warning "Configuration files"` |
 | Search and contact | `I search for "…"`, `I should see (no) search results`, `I submit the contact form with subject "…" and message "…"` |
@@ -365,7 +365,7 @@ The same hook points the `I attach the file "<name>" to "<field>"` steps at the 
 
 **Form sections.** Core builds the side settings of a form ("Menu settings", "URL alias", "Publishing options") as `details` elements. A theme shows them as vertical tabs, as an accordion or as plain collapsible details; the node form of Drupal 12 uses plain details where Drupal 11 uses an accordion. `I open the "URL alias" form section` works on all of them, and so do the older phrasings `I expand the "…" details` and `I open the "…" vertical tab`.
 
-**Saving.** `I save the content` presses the Save button a person sees. When the browser refuses the submit because a required field is empty, the step fails at once and names the field with the browser's message. A scenario that expects the refusal uses `I try to save the content`, then `the "Title" field should block submission as required`.
+**Saving.** `I save the content` presses the Save button a person sees. When the browser refuses the submit because a required field is empty, the step fails at once and names the field with the browser's message. A scenario that expects the refusal uses `I try to save the content`, then `the "Title" field should block submission as required`. Whether the browser or the server refuses depends on the form and the version (Drupal 12 switches HTML5 validation off): `the "Title" field should be refused as required` accepts either.
 
 **The status of a page.** `the page should return HTTP status 403` asks with the cookies of the current session. webship-js's `the response status code should be 403` asks as a visitor with no session.
 
@@ -422,10 +422,10 @@ Then no request to "**/google-analytics.com/**" should have been made
 
 ## Running this repository's own suite
 
-The repository is a working webship-js project. Its features run against a Drupal site that [DDEV](https://ddev.com/) builds in `drupal/`: a Standard profile installation, the accounts of the users registry, and a small set of fixtures. Only `drupal/.ddev/config.yaml` is committed; the code base is created for each run. `tests/seed/build-site.sh` is the whole build, and CI runs the same script for Drupal 11.4 and Drupal 12 (the whole suite) and for Drupal 11.5 on SQLite (the provisioning feature). The script takes a major (`11`, `12`) or a minor (`11.4`, `11.5`); `DRUPAL_DB=sqlite` installs on SQLite.
+The repository is a working webship-js project. Its features run against a Drupal site that [DDEV](https://ddev.com/) builds in `drupal/`: a Standard profile installation, the accounts of the users registry, and a small set of fixtures. Only `drupal/.ddev/config.yaml` is committed; the code base is created for each run. `tests/seed/build-site.sh` is the whole build, and CI runs the same script for Drupal 11.4, 11.5 and 12.0 (the whole suite, the same features on each) and for Drupal 11.5 on SQLite (the provisioning feature). The script takes a major (`11`, `12`) or a minor (`11.4`, `11.5`, `12.0`); `DRUPAL_DB=sqlite` installs on SQLite.
 
 ```bash
-tests/seed/build-site.sh 11        # or: tests/seed/build-site.sh 11.4, 11.5, 12
+tests/seed/build-site.sh 11        # or: tests/seed/build-site.sh 11.4, 11.5, 12, 12.0
 npm install
 npx playwright install --with-deps chromium
 LAUNCH_URL=http://drupal-core-steps-site.ddev.site npm test                   # Drupal 11
@@ -437,11 +437,12 @@ What the build adds to a Standard installation:
 | | Drupal 11 | Drupal 12 |
 | --- | --- | --- |
 | Accounts | `editor` and `reviewer_with_a_long_name` (Content editor), `authenticated` (no role), created with drush | the same |
-| Content types | Article and Basic page, from the core recipes | Article and Basic page, created by `tests/seed/drupal-12-site.php` (Drupal 12 ships no recipe for them) |
+| Content types | Article and Basic page, from the core recipes | Article and Basic page, created by `tests/seed/standard-config.php` (Drupal 12 ships no recipe for them) |
 | Media | the Image media type, from the core recipe | the Image media type, created by the same script |
+| Tags (`tests/seed/standard-config.php`) | the Tags vocabulary where the Standard install has none (from 11.5), and the Content editor role may create and edit its terms, as on 11.4 | the same |
 | Contact | the core module and a site-wide form | the `contact` project and a site-wide form |
 | Search | the core module, the node search page, an index | the `search` project, the node search page, an index |
-| Fixtures (`tests/seed/standard-fixtures.php`) | a "Media" field on Article, one media item, "Sample article" at `/sample-article`, Layout Builder on the Article display | the same |
+| Fixtures (`tests/seed/standard-fixtures.php`) | a "Media" field on Article, one media item, "Sample article" at `/sample-article`, "Sample tag" at `/sample-tag` with its feed at `/sample-tag/feed`, Layout Builder on the Article display | the same |
 | Content moderation (the same script) | the Content Moderation module and the Editorial workflow (Draft, Published, Archived) applied to a "Moderated page" content type of its own; Article and Basic page stay unmoderated | the same |
 
 | Script | Effect |

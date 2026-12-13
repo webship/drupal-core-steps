@@ -46,18 +46,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The whole suite.
+          # The whole suite on each supported Drupal minor. The features hold
+          # on all of them: the Standard install of 11.4 (Olivero and Claro)
+          # and the one of 11.5 and 12.0 (Default Admin) alike.
           - drupal: '11.4'
             major: '11'
             db: ''
             suite: full
-          - drupal: '12'
+          - drupal: '11.5'
+            major: '11'
+            db: ''
+            suite: full
+          - drupal: '12.0'
             major: '12'
             db: ''
             suite: full
-          # The optional provisioning feature on the latest Drupal 11 minor,
-          # installed on SQLite: its People filter does not find a name with
-          # an underscore, which the provisioning steps must not rely on.
+          # The optional provisioning feature on SQLite: its People filter
+          # does not find a name with an underscore, which the provisioning
+          # steps must not rely on.
           - drupal: '11.5'
             major: '11'
             db: sqlite

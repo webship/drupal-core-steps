@@ -1363,6 +1363,43 @@ Then(/^(?:"([^"]*)" should( not)* be in the breadcrumbs?|(?:the )?breadcrumbs? s
   await assertContainsText(breadcrumb, text, 'the breadcrumb trail', { negated: Boolean(notCase) });
 });
 
+/**
+ * Assert the first link of the breadcrumb leads, or does not lead, to the
+ * front page. Themes name that link as they like ("Home" in Olivero and
+ * Claro, "Back to site" in Default Admin); where it points is what core
+ * states, so this step holds whatever the theme calls it. Use it instead of
+ * asserting the "Home" text on a site whose theme may change.
+ *
+ * Example #1: Then the breadcrumb should start at the front page
+ * Example #2: And the breadcrumb trail should start at the front page
+ * Example #3: Then the breadcrumbs should start at the front page
+ * Example #4: And the breadcrumb should not start at the front page
+ * Example #5: Then the breadcrumb trail should not start at the front page
+ *
+ */
+Then(/^the breadcrumbs?(?: trail)? should( not)* start at the front page$/, async function (notCase) {
+  const selector = namedSelector(this, 'breadcrumb', BREADCRUMB);
+  const breadcrumb = this.page.locator(selector).first();
+  await assertPresence(breadcrumb, undefined, `the breadcrumb ("${selector}")`, { attached: true });
+  const base = new URL(joinUrl(this.launchUrl, '/')).pathname.replace(/\/+$/, '');
+  let first = null;
+  const check = async () => {
+    first = await breadcrumb.evaluate((nav) => {
+      const link = nav.querySelector('a[href]');
+      if (!link) return null;
+      return { text: (link.textContent || '').replace(/\s+/g, ' ').trim(), path: new URL(link.href, document.baseURI).pathname };
+    });
+    const atFront = Boolean(first) && first.path.replace(/\/+$/, '') === base;
+    return notCase ? !atFront : atFront;
+  };
+  if (await pollUntil(check, budget(this), this.page)) return;
+  throw friendly({
+    message: notCase ? 'Expected the breadcrumb not to start at the front page.' : 'Expected the breadcrumb to start at the front page.',
+    cause: first ? `its first link is "${first.text}", to "${first.path}"` : 'the breadcrumb has no link',
+    hint: 'The step reads where the first link of the trail points, not what it says.',
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Checkbox state
 // ---------------------------------------------------------------------------

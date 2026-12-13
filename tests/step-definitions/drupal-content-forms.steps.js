@@ -15,6 +15,8 @@ const {
   submitInPage,
   failIfSubmitBlocked,
   currentNodeId,
+  pollUntil,
+  budget,
 } = require('./drupal-helpers');
 
 const SELECTORS = {
@@ -160,6 +162,54 @@ Then(/^the "([^"]*)" field should block submission as required$/, async function
   if (!invalid.some((field) => field.label.toLowerCase().includes(wanted) || field.name.toLowerCase() === wanted)) throw friendly({
     message: `Expected the "${label}" field to block submission.`,
     cause: `the blocking fields are: ${invalid.map((field) => `"${field.label}" (${field.message})`).join(', ')}`,
+  });
+});
+
+/**
+ * Assert a form was refused because a required field is empty, whoever
+ * refused it. A form the browser validates is held back before any request,
+ * with the field marked invalid; a form with the "novalidate" attribute goes
+ * to the server, which answers with the "<field> field is required." error.
+ * Which of the two happens depends on the version and the form, so this step
+ * reads the page and accepts either. Use "the ... field should block
+ * submission as required" to insist on the browser.
+ *
+ * Example #1: Then the "Title" field should be refused as required
+ * Example #2: And the "Subject" field should be refused as required
+ * Example #3: Then the "Message" field should be refused as required
+ * Example #4: And the "Email address" field should be reported as required
+ * Example #5: Then the "Name" field should be reported as required
+ *
+ */
+Then(/^the "([^"]*)" field should be (?:refused|reported) as required$/, async function (label) {
+  const wanted = label.trim().toLowerCase();
+  let seen = { blocked: [], errors: '' };
+  const check = async () => {
+    seen = await this.page.evaluate(() => {
+      const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+      const blocked = [];
+      for (const form of document.forms) {
+        if (form.noValidate) continue;
+        for (const el of form.elements) {
+          if (!el.willValidate || el.checkValidity()) continue;
+          const labelEl = el.id ? document.querySelector(`label[for="${el.id}"]`) : null;
+          blocked.push({ label: norm(labelEl ? labelEl.textContent : el.name), name: el.name || '' });
+        }
+      }
+      const errors = [...document.querySelectorAll('[data-drupal-messages] [role="alert"], [role="alert"], .messages--error, .form-item--error-message, .form-item__error-message')]
+        .map((node) => norm(node.textContent)).join(' | ');
+      return { blocked, errors };
+    });
+    const byBrowser = (this._drupalSubmitBlocked && this._drupalSubmitBlocked.length ? this._drupalSubmitBlocked : seen.blocked)
+      .some((field) => field.label.toLowerCase().includes(wanted) || field.name.toLowerCase() === wanted);
+    const byServer = seen.errors.toLowerCase().includes(`${wanted} field is required`);
+    return byBrowser || byServer;
+  };
+  if (await pollUntil(check, budget(this), this.page)) return;
+  throw friendly({
+    message: `Expected the "${label}" field to be refused as required.`,
+    cause: `the browser holds back ${seen.blocked.length ? seen.blocked.map((field) => `"${field.label}"`).join(', ') : 'no field'}, and the page shows ${seen.errors ? `the errors "${seen.errors}"` : 'no error message'}`,
+    hint: 'Submit the form first with a step that expects a refusal ("I try to save the content", "I submit the contact form ...").',
   });
 });
 
