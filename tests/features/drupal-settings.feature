@@ -3,11 +3,12 @@ Feature: Core JavaScript delivery
   I want core's settings payload to reach the browser and initialize
   So that a broken asset pipeline fails a test instead of a visitor's page
 
-  @drupal11
-
-  Scenario: The front page initializes the core JavaScript settings
-    Given I am an anonymous user
-    And I am on the homepage
+  # "I am not logged in" opens the login page, where "I am an anonymous user"
+  # opens the front page: from 11.5 that page answers a visitor 403, and the
+  # browser logs the refused request as a console error.
+  Scenario: A content page initializes the core JavaScript settings
+    Given I am not logged in
+    And I am on "/sample-article"
     Then the core JavaScript settings should be initialized
     And there should be no JavaScript errors
 

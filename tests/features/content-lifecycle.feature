@@ -52,10 +52,9 @@ Feature: Content lifecycle
     And I am on "/admin/structure/taxonomy/manage/tags/overview"
     Then I should not see "Lifecycle tag"
 
-  # On Drupal 11 the Content editor role creates and edits Tags terms and may
-  # not delete them, so the cleanup is the administrator's. On Drupal 12 the
-  # role may not open the term form at all.
-  @drupal11
+  # The Content editor role creates and edits Tags terms and may not delete
+  # them, so the cleanup is the administrator's. The site build grants those
+  # permissions where the Standard install does not (from 11.5).
   Scenario: A content editor creates a term and an administrator removes it
     Given I am a logged in user with the "editor" user
     When I create a "tags" taxonomy term named "Editor lifecycle tag"
@@ -69,10 +68,9 @@ Feature: Content lifecycle
     Given I am a logged in user with the "admin" user
     Then the "Content editor" role should not have the "delete terms in tags" permission
 
-  @drupal12
-  Scenario: On Drupal 12 the content editor may not open the term form
+  Scenario: The content editor may not open the vocabulary settings
     Given I am a logged in user with the "editor" user
-    Then I should be denied access to "/admin/structure/taxonomy/manage/tags/add"
+    Then I should be denied access to "/admin/structure/taxonomy/manage/tags"
 
   Scenario: A content item is removed through the confirmation form
     Given I am a logged in user with the "admin" user

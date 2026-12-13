@@ -26,7 +26,9 @@
  *     per-item overrides, so the layout steps have a builder to open;
  *   - the Content Moderation module and an Editorial workflow applied to a
  *     "Moderated page" content type of its own, so the moderation steps
- *     have a moderated item while Article and Basic page stay unmoderated.
+ *     have a moderated item while Article and Basic page stay unmoderated;
+ *   - one Tags term ("Sample tag" at /sample-tag) and its feed at
+ *     /sample-tag/feed, for the feeds feature.
  */
 
 use Drupal\Core\File\FileExists;
@@ -218,4 +220,29 @@ $feedback->save();
   ->save();
 foreach (['anonymous', 'authenticated'] as $role) {
   user_role_grant_permissions($role, ['access site-wide contact form']);
+}
+
+// A Tags term with its feed, for the feeds feature: the term listing view of
+// the Taxonomy module serves an RSS feed for every term on every version,
+// where the front page feed (/rss.xml) exists only with the front page view
+// the Standard profile of 11.4 installs.
+$term_storage = $entity_type_manager->getStorage('taxonomy_term');
+$terms = $term_storage->loadByProperties(['vid' => 'tags', 'name' => 'Sample tag']);
+$term = $terms ? reset($terms) : NULL;
+if (!$term) {
+  $term = $term_storage->create([
+    'vid' => 'tags',
+    'name' => 'Sample tag',
+    'path' => ['alias' => '/sample-tag'],
+  ]);
+  $term->save();
+  print "Created the Sample tag term.\n";
+}
+$alias_storage = $entity_type_manager->getStorage('path_alias');
+if (!$alias_storage->loadByProperties(['alias' => '/sample-tag/feed'])) {
+  $alias_storage->create([
+    'path' => '/taxonomy/term/' . $term->id() . '/feed',
+    'alias' => '/sample-tag/feed',
+  ])->save();
+  print "Created the /sample-tag/feed alias.\n";
 }

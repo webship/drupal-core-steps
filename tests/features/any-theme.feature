@@ -9,13 +9,14 @@ Feature: Steps that hold under any theme
   I want the steps to read what core states, not the classes of core's themes
   So that the same scenarios run under any theme
 
-  # A visitor has a front page on Drupal 11; the Standard profile of Drupal
-  # 12 makes an administration page the front page (see drupal-12.feature).
-  @drupal11
+  # From 11.5 the front page of a Standard install is an administration page
+  # a visitor may not open; an administrator reaches it on every version.
   Scenario: The front page is recognised
-    Given I am not logged in
+    Given I am a logged in user with the "admin" user
     When I am on the homepage
     Then I should be on the front page
+    When I am on "/sample-article"
+    Then I should not be on the front page
     And I should not be on an admin page
 
   Scenario: The page title and the login form are recognised
