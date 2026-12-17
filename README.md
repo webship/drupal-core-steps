@@ -4,6 +4,10 @@
 
 [![Test](https://github.com/webship/drupal-core-steps/actions/workflows/test.yml/badge.svg)](https://github.com/webship/drupal-core-steps/actions/workflows/test.yml)
 
+<!-- links:start -->
+**Links:** [npm](https://www.npmjs.com/package/@webship-js/drupal-core-steps) · [GitHub](https://github.com/webship/drupal-core-steps) · [Issues](https://github.com/webship/drupal-core-steps/issues) · [Releases](https://github.com/webship/drupal-core-steps/releases) · [Docs](https://webship.co/docs/webship-js/2.0.x/drupal-core-step-definitions) · [Webship-js](https://webship.co/docs/webship-js/2.0.x)
+<!-- links:end -->
+
 Cucumber step definitions for Drupal core sites, for [webship-js](https://www.npmjs.com/package/webship-js) (Playwright and Cucumber). `@webship-js/drupal-core-steps` lets a team write plain-English scenarios against any Drupal site: logging in, access control, content, forms, the administration pages, search, the status report, roles and permissions.
 
 The pack is a plugin for webship-js and does not run on its own. It is tested on every change against a real Drupal 11 site and a real Drupal 12 site, and it is the pack the other Drupal step packs build on (`@webship-js/drupal-cms-steps` requires its helpers).
@@ -210,6 +214,20 @@ module.exports = {
 ```
 
 Run `npx cucumber-js --dry-run` once after that: it reports an undefined or ambiguous step before a browser opens. This repository's own `cucumber.js` is a complete reference.
+
+In the [Webship Workspace](https://webship.co/docs/webship-workspace/1.0.x) (container-based, DDEV by default), the [`@webship.co/workspace-drupal`](https://webship.co/docs/webship-workspace/1.0.x/plugins/drupal) plugin builds a site and wires this pack into its tests: see [its Install section](https://github.com/webship/workspace-drupal#install).
+
+## Users and roles
+
+The accounts this suite signs in as, each with a real role of Drupal core (the build makes them with its own tools).
+
+| User | Role in Drupal core | What they can do |
+| --- | --- | --- |
+| `administrator` | administrator | Everything: modules, configuration, users |
+| `editor` | content_editor | Creates and edits content, media, own revisions |
+| `authenticated` | (authenticated, no role) | Own account only |
+
+Roles as Drupal core documents them: https://git.drupalcode.org/project/drupal/-/raw/11.x/core/profiles/standard/config/install/user.role.content_editor.yml
 
 ## Accounts are configuration
 
