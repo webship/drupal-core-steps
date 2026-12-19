@@ -629,6 +629,17 @@ async function loginWithForm(world, username, password) {
   const form = page.locator(LOGIN_FORM).first();
   if (await form.isVisible().catch(() => false)) {
     const text = (await firstErrorText(world)) || 'the login form is still shown';
+    // Honeypot's refusal: "There was a problem with your form submission.
+    // Please wait 6 seconds and try again." Its time limit grows after each
+    // refused form from the same address, so the wait must come before the
+    // first login of the run.
+    if (/problem with your form submission|please wait \d+ seconds? and try again/i.test(text)) {
+      throw friendly({
+        message: `Logging in as "${username}" was refused by the form's time limit (the login waited ${loginWait} ms before it was sent).`,
+        cause: text,
+        hint: 'The login form is protected by a time limit (the Honeypot module). Set DRUPAL_LOGIN_WAIT (worldParameters.loginWait, in milliseconds) above that limit: 3000 on a Webship site. Honeypot lengthens its limit after each refused form from the same address, so wait for it to cool down (or clear its flood table) before the next run.',
+      });
+    }
     throw friendly({
       message: `Logging in as "${username}" was refused.`,
       cause: text,
