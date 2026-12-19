@@ -5,12 +5,16 @@
 # cucumber.js names, and the fixtures the features rely on. CI runs this
 # script for each Drupal version; run it locally the same way.
 #
-#   tests/seed/build-site.sh 11     Drupal 11 (the default)
-#   tests/seed/build-site.sh 12     Drupal 12
+#   tests/seed/build-site.sh 11     Drupal 11, the latest minor (the default)
+#   tests/seed/build-site.sh 11.4   Drupal 11.4
+#   tests/seed/build-site.sh 11.5   Drupal 11.5
+#   tests/seed/build-site.sh 12     Drupal 12, the latest minor
+#   tests/seed/build-site.sh 12.0   Drupal 12.0
 #
 # Environment:
 #   DRUPAL_SITE_DIR    where the site is built (default: drupal/ in this repository)
 #   DRUPAL_SITE_NAME   the DDEV project name (default: drupal-core-steps-site)
+#   DRUPAL_DB          "sqlite" installs on SQLite instead of the DDEV database
 #   DRUPAL_*_USER and DRUPAL_*_PASS   the accounts, as in cucumber.js
 #
 # The folder must hold nothing but its .ddev directory: the code base is
@@ -18,30 +22,40 @@
 
 set -euo pipefail
 
-MAJOR="${1:-11}"
+VERSION="${1:-11}"
+MAJOR="${VERSION%%.*}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SITE_DIR="${DRUPAL_SITE_DIR:-$ROOT/drupal}"
 SITE_NAME="${DRUPAL_SITE_NAME:-drupal-core-steps-site}"
 
-case "$MAJOR" in
-  11)
+case "$VERSION" in
+  11|11.[0-9]*)
     PHP_VERSION="8.4"
     PROJECT_TYPE="drupal11"
-    TEMPLATE="drupal/recommended-project:^11"
+    if [ "$VERSION" = "11" ]; then
+      TEMPLATE="drupal/recommended-project:^11"
+    else
+      TEMPLATE="drupal/recommended-project:~$VERSION.0"
+    fi
     STABILITY="stable"
     DRUSH="drush/drush"
     ;;
-  12)
+  12|12.[0-9]*)
     # Drupal 12 needs PHP 8.5, which DDEV supports from version 1.25.
     PHP_VERSION="8.5"
     PROJECT_TYPE="drupal12"
-    TEMPLATE="drupal/recommended-project:^12"
-    STABILITY="${DRUPAL_12_STABILITY:-beta}"
-    # No stable Drush release supports Drupal 12 yet.
+    if [ "$VERSION" = "12" ]; then
+      TEMPLATE="drupal/recommended-project:^12"
+    else
+      TEMPLATE="drupal/recommended-project:~$VERSION.0"
+    fi
+    STABILITY="${DRUPAL_12_STABILITY:-stable}"
+    # No stable Drush release supports Drupal 12 yet, and Drush 15 answers
+    # only to "dr", which "ddev drush" does not call.
     DRUSH="${DRUPAL_12_DRUSH:-drush/drush:14.x-dev}"
     ;;
   *)
-    echo "Usage: $0 [11|12]" >&2
+    echo "Usage: $0 [11|11.<minor>|12|12.<minor>]" >&2
     exit 2
     ;;
 esac
@@ -58,18 +72,33 @@ REVIEWER_PASS="${DRUPAL_REVIEWER_PASS:-reviewer}"
 mkdir -p "$SITE_DIR"
 cd "$SITE_DIR"
 
-echo "== Drupal $MAJOR in $SITE_DIR (DDEV project $SITE_NAME, PHP $PHP_VERSION)"
+echo "== Drupal $VERSION in $SITE_DIR (DDEV project $SITE_NAME, PHP $PHP_VERSION)"
 ddev config --project-type="$PROJECT_TYPE" --docroot=web --project-name="$SITE_NAME" --php-version="$PHP_VERSION"
 ddev start -y
 if [ ! -f composer.json ]; then
   ddev composer create-project "$TEMPLATE" --stability="$STABILITY" --no-interaction
 fi
 if [ "$MAJOR" = "12" ]; then
-  # Drush 14 and its dependencies are development versions for now.
+  # Drush 14 and some of the contributed modules below are development
+  # versions for now.
   ddev composer config minimum-stability dev
   ddev composer config prefer-stable true
 fi
 ddev composer require "$DRUSH" --no-interaction
+if [ "${DRUPAL_DB:-}" = "sqlite" ]; then
+  # DDEV's settings.ddev.php names its own database; this block comes after it.
+  cat >> web/sites/default/settings.php <<'PHP'
+
+// tests/seed/build-site.sh, DRUPAL_DB=sqlite: the site runs on SQLite.
+$databases['default']['default'] = [
+  'driver' => 'sqlite',
+  'database' => 'sites/default/files/.ht.sqlite',
+  'prefix' => '',
+  'namespace' => 'Drupal\\sqlite\\Driver\\Database\\sqlite',
+  'autoload' => 'core/modules/sqlite/src/Driver/Database/sqlite/',
+];
+PHP
+fi
 ddev drush site:install standard \
   --site-name="Drupal Core Steps" \
   --account-name="$ADMIN_USER" --account-pass="$ADMIN_PASS" \
@@ -97,8 +126,11 @@ else
   ddev composer require drupal/contact drupal/search --no-interaction
   ddev drush pm:install layout_builder media media_library contact search --yes
   ddev drush pm:install search_node --yes || true
-  ddev drush php:script seed/drupal-12-site.php
 fi
+# What the Standard install of this version lacks: Tags from 11.5, the content
+# types and the media type on 12. The script reads the site and adds only what
+# is missing.
+ddev drush php:script seed/standard-config.php
 ddev drush role:perm:add anonymous 'search content'
 ddev drush role:perm:add authenticated 'search content'
 

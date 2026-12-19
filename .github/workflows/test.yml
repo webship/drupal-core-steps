@@ -34,17 +34,40 @@ env:
 
 jobs:
   cucumber:
-    name: Drupal ${{ matrix.drupal }}
+    name: Drupal ${{ matrix.drupal }}${{ matrix.db && format(' ({0})', matrix.db) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       # cucumber.js leaves out the scenarios of the other major version.
-      DRUPAL_MAJOR: ${{ matrix.drupal }}
+      DRUPAL_MAJOR: ${{ matrix.major }}
+      DRUPAL_DB: ${{ matrix.db }}
     strategy:
       # Each Drupal version reports on its own.
       fail-fast: false
       matrix:
-        drupal: ['11', '12']
+        include:
+          # The whole suite on each supported Drupal minor. The features hold
+          # on all of them: the Standard install of 11.4 (Olivero and Claro)
+          # and the one of 11.5 and 12.0 (Default Admin) alike.
+          - drupal: '11.4'
+            major: '11'
+            db: ''
+            suite: full
+          - drupal: '11.5'
+            major: '11'
+            db: ''
+            suite: full
+          - drupal: '12.0'
+            major: '12'
+            db: ''
+            suite: full
+          # The optional provisioning feature on SQLite: its People filter
+          # does not find a name with an underscore, which the provisioning
+          # steps must not rely on.
+          - drupal: '11.5'
+            major: '11'
+            db: sqlite
+            suite: provisioning
 
     steps:
       - uses: actions/checkout@v4
@@ -83,21 +106,23 @@ jobs:
       - name: Check the step examples and the feature steps against the definitions
         run: npm run test:examples
 
-
       - name: Check that a feature named on the command line runs alone
-
+        if: matrix.suite == 'full'
         run: npm run test:paths
 
       - name: Dry run (no undefined and no ambiguous step)
+        if: matrix.suite == 'full'
         run: npm run test:dry
 
       - name: Run the suite
+        if: matrix.suite == 'full'
         run: npm test
 
       # The steps must not depend on the classes of core's themes: the scenarios
       # tagged @any-theme run again with Stark as the default theme, which
       # prints only what core's modules state.
       - name: Run the theme-independent scenarios under Stark
+        if: matrix.suite == 'full'
         run: |
           (cd drupal && ddev drush theme:enable stark --yes && ddev drush config:set system.theme default stark --yes && ddev drush cache:rebuild)
           WEBSHIP_REPORT_DISABLE=1 npx cucumber-js --config cucumber.js --tags '@any-theme' --format summary --format json:tests/reports/cucumber_report_any_theme.json

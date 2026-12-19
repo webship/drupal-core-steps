@@ -16,10 +16,7 @@ Feature: Local tasks
     Then I should see the primary tabs
     And I should see the page title "Reset your password"
 
-  @drupal11
-
-  Scenario: The front page defines no local tasks
+  Scenario: A content page shows a visitor no local tasks
     Given I am an anonymous user
-    And I am on the homepage
-    Then I should be on the front page
-    And I should not see the local tasks
+    And I am on "/sample-article"
+    Then I should not see the local tasks

@@ -2,15 +2,17 @@
 
 /**
  * @file
- * Gives a Drupal 12 Standard installation what core recipes give Drupal 11.
+ * Gives the site the configuration the suite expects, whatever made it.
  *
- * Drupal 12 ships no recipe for the Article and Basic page content types, the
- * Tags vocabulary or the Image media type, and its Standard profile installs
- * none of them. The suite needs them, so this script creates them the way a
- * site's own configuration would. tests/seed/build-site.sh runs it before
- * tests/seed/standard-fixtures.php:
+ * The Standard profile is not the same site on every Drupal version. On 11.4
+ * it installs the Tags vocabulary and lets the Content editor role create and
+ * edit its terms; from 11.5 it installs neither, and Drupal 12 ships no recipe
+ * for the Article and Basic page content types or the Image media type. This
+ * script looks at what is there and creates only what is missing, so the same
+ * features run on every version. tests/seed/build-site.sh runs it after the
+ * core recipes and before tests/seed/standard-fixtures.php:
  *
- *   ddev drush php:script seed/drupal-12-site.php
+ *   ddev drush php:script seed/standard-config.php
  *
  * Idempotent: everything is created only when it does not exist yet.
  */
@@ -20,11 +22,13 @@ use Drupal\field\Entity\FieldStorageConfig;
 use Drupal\media\Entity\MediaType;
 use Drupal\node\Entity\NodeType;
 use Drupal\taxonomy\Entity\Vocabulary;
+use Drupal\user\Entity\Role;
 
 $display_repository = \Drupal::service('entity_display.repository');
 
-// 1. The Article and Basic page content types, each with a Body field. Drupal
-// 12 has no "text with summary" field type: Body is a long formatted text.
+// 1. The Article and Basic page content types, each with a Body field, when
+// no recipe made them. Drupal 12 has no "text with summary" field type: Body
+// is a long formatted text.
 if (!FieldStorageConfig::loadByName('node', 'body')) {
   FieldStorageConfig::create([
     'field_name' => 'body',
@@ -66,8 +70,8 @@ if (!Vocabulary::load('tags')) {
   print "Created the Tags vocabulary.\n";
 }
 
-// 3. The Image media type, with the source field name the Drupal 11 recipe
-// uses (field_media_image).
+// 3. The Image media type, with the source field name the core recipe uses
+// (field_media_image), when no recipe made it.
 if (!MediaType::load('image')) {
   $media_type = MediaType::create([
     'id' => 'image',
@@ -92,4 +96,17 @@ if (!MediaType::load('image')) {
   print "Created the Image media type.\n";
 }
 
-print "Drupal 12: content types, vocabulary and media type are in place.\n";
+// 4. The Content editor role creates and edits Tags terms, as the Standard
+// profile of 11.4 grants; it may not delete them.
+$role = Role::load('content_editor');
+if ($role) {
+  foreach (['create terms in tags', 'edit terms in tags'] as $permission) {
+    if (!$role->hasPermission($permission)) {
+      $role->grantPermission($permission);
+      print "Granted \"$permission\" to Content editor.\n";
+    }
+  }
+  $role->save();
+}
+
+print "Content types, vocabulary, media type and term permissions are in place.\n";

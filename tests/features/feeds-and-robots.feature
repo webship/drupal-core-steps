@@ -9,11 +9,11 @@ Feature: Feeds and crawler files
     Then the response status code should be 200
     And the response header "content-type" should contain the value "text/plain"
 
-  @drupal11
-
-  Scenario: The front page feed is served as RSS
+  # The front page feed (/rss.xml) exists only where the front page view does;
+  # the term listing of the Taxonomy module serves a feed on every version.
+  Scenario: A term feed is served as RSS
     Given I am an anonymous user
-    And I am on "/rss.xml"
+    And I am on "/sample-tag/feed"
     Then the response status code should be 200
     And the response header "content-type" should contain the value "rss+xml"
 
