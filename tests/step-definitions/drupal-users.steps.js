@@ -22,8 +22,16 @@
 // not an account.
 
 const { Given } = require('@cucumber/cucumber');
-const { waitForPageLoad, friendly } = require('webship-js/tests/step-definitions/webship');
 const {
+  waitForPageLoad,
+  waitBudget,
+  fillLocator,
+  setChecked,
+  pollPage,
+  ifShown,
+} = require('webship-js/tests/step-definitions/webship');
+const {
+  fail,
   budget,
   joinUrl,
   navigate,
@@ -32,7 +40,6 @@ const {
   messageSelector,
   submitInPage,
   loginWithForm,
-  robustClick,
   sessionStatus,
 } = require('./drupal-helpers');
 
@@ -73,41 +80,37 @@ function adminHandle(world) {
 }
 
 /**
- * Make sure the session may administer users: when the People page is not
- * reachable, log in as the administrator handle.
+ * Fill both password fields of the Add user form, the way a person does.
  *
- * @param {object} world
- * @returns {Promise<void>}
- */
-/**
- * Fill both password fields of the Add user form. Drupal 12 keeps the
- * password confirm widget hidden until the visitor interacts with it, and a
- * hidden field cannot be filled through the pointer, so the value is set in
- * the page itself with the input and change events the form listens to.
+ * Core hides the password fields while "Email user with password setup
+ * instructions" is ticked (a `#states` rule of the account form), and Drupal
+ * 12 ticks it by default for an administrator: the box is unticked first,
+ * which also keeps a missing mail system from blocking the suite, then the
+ * fields show and are filled.
  *
  * @param {object} world - The cucumber World.
  * @param {string} password
  * @returns {Promise<void>}
  */
 async function fillPassword(world, password) {
-  const first = world.page.locator('#edit-pass-pass1').first();
-  await waitForState(first, 'attached', 'Expected the password fields ("#edit-pass-pass1", "#edit-pass-pass2") on the Add user form');
-  if (await first.isVisible().catch(() => false)) {
-    await first.fill(password);
-    await world.page.locator('#edit-pass-pass2').first().fill(password);
-    return;
-  }
-  await world.page.evaluate((password) => {
-    for (const id of ['edit-pass-pass1', 'edit-pass-pass2']) {
-      const input = document.getElementById(id);
-      if (!input) continue;
-      input.value = password;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  }, password);
+  const page = world.page;
+  await ifShown(page.locator('#edit-notify'), world, (notify) => setChecked(notify, false, { timeout: waitBudget(world, 'lookup') }));
+  const first = page.locator('#edit-pass-pass1').first();
+  await waitForState(first, 'visible', 'Expected the password fields ("#edit-pass-pass1", "#edit-pass-pass2") on the Add user form.', {
+    world,
+    hint: 'Core shows them once "Email user with password setup instructions" is unticked; a site that sends a setup mail instead cannot set the password here.',
+  });
+  await fillLocator(page, first, password, 'Password');
+  await fillLocator(page, page.locator('#edit-pass-pass2').first(), password, 'Confirm password');
 }
 
+/**
+ * Make sure the session may administer users: when the People page is not
+ * reachable, log in as the administrator handle.
+ *
+ * @param {object} world
+ * @returns {Promise<void>}
+ */
 async function ensureAdminSession(world) {
   const status = await sessionStatus(world.page, joinUrl(world.launchUrl, '/admin/people/create'));
   if (status === 200) return;
@@ -186,7 +189,7 @@ async function findUid(world, username) {
   const url = joinUrl(world.launchUrl, `/admin/people?user=${encodeURIComponent(peopleFilterTerm(username))}`);
   const response = await world.page.request.get(url, { failOnStatusCode: false });
   if (response.status() !== 200) {
-    throw friendly({
+    throw fail(world, {
       message: 'Could not read the People administration page.',
       cause: `${url} answered ${response.status()}`,
       hint: 'The testing users are managed by an account that may administer users; log in as the administrator first.',
@@ -213,7 +216,7 @@ async function findUid(world, username) {
 Given(/^(I |we )*add (?:the )?testing users$/, async function (pronounCase) {
   const users = provisionableUsers(this);
   if (!users.length) {
-    throw friendly({
+    throw fail(this, {
       message: 'The users registry has no account to create.',
       hint: 'Add entries with a username and a password (and roles) to worldParameters.users in cucumber.js; the admin entry is never created.',
     });
@@ -228,24 +231,24 @@ Given(/^(I |we )*add (?:the )?testing users$/, async function (pronounCase) {
     }
     await navigate(this, '/admin/people/create');
     const name = this.page.locator('#edit-name').first();
-    await waitForState(name, 'visible', 'Expected the "Add user" form on /admin/people/create');
-    await this.page.locator('#edit-mail').first().fill(user.email);
-    await name.fill(user.username);
+    await waitForState(name, 'visible', 'Expected the "Add user" form on /admin/people/create.', {
+      world: this,
+      hint: 'The testing users are managed by an account that may administer users; log in as the administrator first.',
+    });
+    await fillLocator(this.page, this.page.locator('#edit-mail').first(), user.email, 'Email address');
+    await fillLocator(this.page, name, user.username, 'Username');
+    // Also unticks "Email user with password setup instructions": a missing
+    // mail system must not block the suite.
     await fillPassword(this, user.password);
     for (const role of user.roles) {
       const box = this.page.locator(`input[name="roles[${role}]"]`).first();
-      if (!(await box.count())) {
-        throw friendly({
-          message: `The "${role}" role does not exist, so the "${user.handle}" user cannot be created.`,
-          hint: 'Use the role machine name as /admin/people/roles lists it, or create the role first.',
-        });
-      }
-      if (!(await box.isChecked())) await robustClick(box);
+      await waitForState(box, 'attached', `The "${role}" role does not exist, so the "${user.handle}" user cannot be created.`, {
+        world: this,
+        timeout: waitBudget(this, 'lookup'),
+        hint: 'Use the role machine name as /admin/people/roles lists it, or create the role first.',
+      });
+      await setChecked(box, true, { timeout: waitBudget(this, 'lookup') });
     }
-    // Keep the "Notify user of new account" mail off: a missing mail system
-    // must not block the suite.
-    const notify = this.page.locator('#edit-notify').first();
-    if ((await notify.count()) && (await notify.isChecked())) await robustClick(notify);
     await submitInPage(this, '#user-register-form #edit-submit, form.user-register-form #edit-submit, form.user-form #edit-submit, #edit-submit', '#user-register-form, form.user-register-form, form.user-form');
     // Judge the creation by the form, not by the messages on the page: an
     // unrelated error (the Update module's security notice, for one) sits on
@@ -253,13 +256,13 @@ Given(/^(I |we )*add (?:the )?testing users$/, async function (pronounCase) {
     // user form is gone once the account exists; when it is still shown, the
     // account is looked up before the step fails with the form's own messages.
     const form = this.page.locator('#user-register-form, form.user-register-form').first();
-    if ((await form.isVisible().catch(() => false)) && !(await findUid(this, user.username))) {
+    if ((await form.isVisible()) && !(await findUid(this, user.username))) {
       const texts = [];
       for (const item of await this.page.locator(`.form-item--error-message, ${messageSelector(this, 'error')}`).all()) {
         const text = ((await item.textContent()) || '').replace(/\s+/g, ' ').trim();
         if (text && !texts.includes(text)) texts.push(text);
       }
-      throw friendly({
+      throw fail(this, {
         message: `Creating the "${user.handle}" user failed.`,
         cause: texts.join(' | ') || 'The Add user form is still shown and the account does not exist.',
         hint: 'Check the email address and the roles of the entry in worldParameters.users; the site reports what it refused.',
@@ -292,14 +295,20 @@ Given(/^(I |we )*delete (?:the )?testing users$/, async function (pronounCase) {
     if (!uid) continue;
     await navigate(this, `/user/${uid}/cancel`);
     const method = this.page.locator('input[name="user_cancel_method"][value="user_cancel_delete"]').first();
-    await waitForState(method, 'attached', `Expected the cancel form of user ${uid}`);
-    await robustClick(method);
+    await waitForState(method, 'attached', `Expected the cancel form of user ${uid}.`, {
+      world: this,
+      hint: 'The testing users are managed by an account that may administer users; log in as the administrator first.',
+    });
+    await setChecked(method, true, { timeout: waitBudget(this, 'lookup') });
     await submitInPage(this, '#user-cancel-form #edit-submit, form.user-cancel-form #edit-submit, #edit-submit', '#user-cancel-form, form.user-cancel-form');
     // Cancelling runs a batch; wait until it has handed back a normal page.
-    try {
-      await this.page.waitForFunction(() => !/\/batch(\?|$)/.test(window.location.pathname + window.location.search), null, { timeout: 60000 });
-    } catch (error) {
-      throw friendly(`The batch that removes user ${uid} did not finish.`, error);
+    const finished = await pollPage(this.page, () => !/\/batch(\?|$)/.test(window.location.pathname + window.location.search), null, waitBudget(this, 'page'));
+    if (!finished) {
+      throw fail(this, {
+        message: `The batch that removes user ${uid} did not finish.`,
+        cause: `the page is still the batch after ${Math.round(waitBudget(this, 'page') / 1000)} seconds`,
+        hint: 'A slow site needs a larger worldParameters.timeouts.page (WEBSHIP_WAIT_PAGE); check the site log (/admin/reports/dblog) for an error of the batch.',
+      });
     }
     await waitForPageLoad(this.page, budget(this));
     removed.push(user.username);

@@ -307,7 +307,8 @@ Everything the pack reads is under `worldParameters` in `cucumber.js`. Each valu
 | `DRUPAL_REVIEWER_USER`, `DRUPAL_REVIEWER_PASS`, `DRUPAL_REVIEWER_MAIL` | `reviewer_with_a_long_name`, `reviewer`, `reviewer@example.com` | the `reviewer` handle, a name longer than 20 characters |
 | `DRUPAL_ANONYMOUS_NAME`, `DRUPAL_ANONYMOUS_EMAIL` | `Webship QA`, `qa@example.com` | what a visitor types into the contact form |
 | `DRUPAL_LOGIN_WAIT` | `0` | milliseconds the login by handle waits before it submits (`loginWait`), for a login form protected by a time limit: a site with the Honeypot module's time limit on the login form needs it (`3000` on a Webship site) |
-| `DRUPAL_FORM_WAIT` | `5000` | milliseconds `I wait out the form time limit` waits (`formWait`) |
+| `DRUPAL_FORM_WAIT` | `5000` | milliseconds `I wait out the form time limit` waits (`formWait`); `0` skips it |
+| `WEBSHIP_WAIT_LOOKUP`, `WEBSHIP_WAIT_STEP`, `WEBSHIP_WAIT_PAGE` | `5000`, `10000`, `30000` | how long the steps wait (`timeouts.lookup`, `.step`, `.page`, webship-js `waitBudget`): a lookup of something that should already be there, an action and its result, a page load or a batch. Every wait of the pack is one of the three and returns as soon as what it waits for is there; raise them for a slow site |
 | `DRUPAL_MAJOR` | `11` | the Drupal major version of the site: the run leaves out the scenarios tagged for the other one (`@drupal12`, or `@drupal11` when it is `12`) |
 | `CUCUMBER_TAGS` | `not @wip and not @auth-setup and not @provisioning and not @drupal12` | the tag expression of the run |
 | `FEATURES` | all features | a comma-separated list of feature files to run |
@@ -469,9 +470,12 @@ What the build adds to a Standard installation:
 | `npm run test:dry` | `--dry-run`: undefined and ambiguous steps, no browser |
 | `npm run test:examples` | no browser: every step has a JSDoc block with five `Example #n:` lines, each example matches its own definition and no other, and every feature step resolves to exactly one definition |
 | `npm run test:paths` | no browser: a feature or a scenario named on the command line runs alone (`npx cucumber-js tests/features/login.feature`, or `tests/features/login.feature:12` for one scenario), and naming none runs the whole suite |
+| `npm run test:must-fail` | the scenarios of `tests/must-fail`: each must fail at its last step with the message it announces, the page and a hint (`tests/check-must-fail.js`) |
 | `npm run test:provisioning` | the optional provisioning feature, with its own registry |
 | `npm run test:headed` | a visible browser |
 | `npm run test:chromium`, `test:firefox`, `test:webkit` | a specific browser |
+
+CI runs every full lane on Node.js 24 and 26, runs the suite twice and compares what the site holds before and after (`tests/seed/counts.sh`: content, terms, menu links, media, files, aliases, users, roles, layout overrides), so a scenario that leaves something behind fails the build. Then it runs `npm run test:must-fail`.
 
 Against DDEV's HTTPS URL, give Node the local certificate authority as well, because one webship-js step requests the page outside the browser: `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem" LAUNCH_URL=https://drupal-core-steps-site.ddev.site npm test`.
 

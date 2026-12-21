@@ -12,8 +12,8 @@
 // role, the Main navigation links and made /home the front page".
 
 const { Given, When, Then } = require('@cucumber/cucumber');
-const { friendly } = require('webship-js/tests/step-definitions/webship');
-const { joinUrl, navigate, supplied } = require('./drupal-helpers');
+const { waitBudget, isTimeout } = require('webship-js/tests/step-definitions/webship');
+const { fail, joinUrl, navigate, supplied } = require('./drupal-helpers');
 
 /**
  * Fetch an administration page with the session's cookies and return its
@@ -28,7 +28,7 @@ async function adminHtml(world, path, what) {
   const url = joinUrl(world.launchUrl, path);
   const response = await world.page.request.get(url, { failOnStatusCode: false });
   if (response.status() !== 200) {
-    throw friendly({
+    throw fail(world, {
       message: `Could not read ${what}.`,
       cause: `${url} answered ${response.status()}`,
       hint: 'Log in first as a user who may administer the site.',
@@ -77,7 +77,7 @@ Then(/^the "([^"]*)" module should( not)* be (?:installed|enabled)$/, async func
   const html = await adminHtml(this, '/admin/modules', 'the Extend page (/admin/modules)');
   const input = html.match(new RegExp(`<input[^>]*name="modules\\[${escapeRe(machineName)}\\]\\[enable\\]"[^>]*>`));
   const installed = Boolean(input) && /\schecked(?:=|\s|>|\/)/.test(input[0]);
-  if (!(notCase ? !installed : installed)) throw friendly({
+  if (!(notCase ? !installed : installed)) throw fail(this, {
     message: notCase
       ? `Expected the "${machineName}" module not to be installed.`
       : `Expected the "${machineName}" module to be installed.`,
@@ -104,11 +104,12 @@ Then(/^the default theme should( not)* be "([^"]*)"$/, async function (notCase, 
   const heading = (html.match(/<h3[^>]*>[\s\S]*?<\/h3>/g) || []).map(textOf).find((t) => /\(default theme\b[^)]*\)/i.test(t));
   const current = heading ? heading.replace(/\(default theme\b[^)]*\)/i, '').replace(/\s+\d[\w.-]*$/, '').trim() : '';
   const matches = current.toLowerCase().startsWith(themeName.toLowerCase());
-  if (!(notCase ? !matches : matches)) throw friendly({
+  if (!(notCase ? !matches : matches)) throw fail(this, {
     message: notCase
       ? `Expected the default theme not to be "${themeName}".`
       : `Expected the default theme to be "${themeName}".`,
     cause: heading ? `the Appearance page shows "${heading}"` : 'the Appearance page shows no default theme',
+    hint: 'Pass the theme name as the Appearance page (/admin/appearance) prints it.',
   });
 });
 
@@ -133,7 +134,7 @@ Given(/^(?:(?:I am |we are )*on|(?:I |we )*go to) the (?:default|"([^"]*)") them
   const block = html.match(/<div[^>]*class="[^"]*\btheme-default\b[^"]*"[\s\S]*?(?=<div[^>]*class="[^"]*\btheme-selector\b|$)/);
   const link = block && block[0].match(/href="([^"]*\/admin\/appearance\/settings\/[a-z0-9_]+)"/);
   if (!link) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not find the default theme\'s settings link on the Appearance page.',
       hint: 'The Appearance page marks the default theme with the "theme-default" class; log in as a user who may administer themes.',
     });
@@ -160,9 +161,10 @@ Then(/^the "([^"]*)" role should( not)* exist$/, async function (label, notCase)
   const html = await adminHtml(this, '/admin/people/roles', 'the Roles page (/admin/people/roles)');
   const rows = (html.match(/<tr[\s\S]*?<\/tr>/g) || []).map(textOf);
   const found = rows.some((row) => new RegExp(`(^|\\s)${escapeRe(label)}(\\s|$)`, 'i').test(row));
-  if (!(notCase ? !found : found)) throw friendly({
+  if (!(notCase ? !found : found)) throw fail(this, {
     message: notCase ? `Expected no "${label}" role, but it is listed.` : `Expected a "${label}" role, but none is listed.`,
     cause: `the Roles page lists ${rows.length} row(s)`,
+    hint: 'Pass the role label as the Roles page (/admin/people/roles) lists it.',
   });
 });
 
@@ -187,7 +189,7 @@ async function resolveRole(world, role) {
   const wanted = role.trim().toLowerCase();
   const found = roles.find((r) => r.label.toLowerCase() === wanted) || roles.find((r) => r.id === wanted);
   if (!found) {
-    throw friendly({
+    throw fail(world, {
       message: `No "${role}" role exists on the site.`,
       cause: roles.length ? `the roles are: ${roles.map((r) => `${r.label} (${r.id})`).join(', ')}` : 'the Roles page lists no role',
       hint: 'Pass the role label as /admin/people/roles shows it, or its machine name.',
@@ -239,17 +241,18 @@ Then(/^the "([^"]*)" role should( not)* have the "([^"]*)" permission$/, async f
     return { known: Boolean(box), granted: Boolean(box && box.checked), count: boxes.length };
   }, { html, rid: found.id, permission });
   if (!state.known) {
-    throw friendly({
+    throw fail(this, {
       message: `No "${permission}" permission is listed for the "${found.label}" role.`,
       cause: `the permissions form lists ${state.count} permission(s)`,
       hint: 'Pass the permission machine name ("create article content") or its title as the form prints it ("Article: Create new content"). A permission exists only while the module that defines it is installed.',
     });
   }
-  if (!(notCase ? !state.granted : state.granted)) throw friendly({
+  if (!(notCase ? !state.granted : state.granted)) throw fail(this, {
     message: notCase
       ? `Expected the "${found.label}" role not to have the "${permission}" permission.`
       : `Expected the "${found.label}" role to have the "${permission}" permission.`,
     cause: `the permissions form shows it ${state.granted ? 'granted' : 'not granted'}`,
+    hint: `The role's permissions are at /admin/people/permissions/${found.id}; a site build grants them, the suite only reads them.`,
   });
 });
 
@@ -316,7 +319,7 @@ Then(/^the status report should (have no|not have any|not have|have) (errors|war
   const report = await readStatusReport(this);
   const count = report.counts[key];
   const wantNone = polarity !== 'have';
-  if (!(wantNone ? count === 0 : count > 0)) throw friendly({
+  if (!(wantNone ? count === 0 : count > 0)) throw fail(this, {
     message: wantNone ? `Expected the status report to have no ${kind}.` : `Expected the status report to have ${kind}.`,
     cause: count
       ? `it counts ${count}: ${report.entries[key].join(', ') || 'the entries could not be read'}`
@@ -342,9 +345,10 @@ Then(/^the status report should count (at most )?(\d+) (errors?|warnings?)$/, as
   const report = await readStatusReport(this);
   const count = report.counts[key];
   const want = parseInt(expected, 10);
-  if (!(supplied(atMost) ? count <= want : count === want)) throw friendly({
+  if (!(supplied(atMost) ? count <= want : count === want)) throw fail(this, {
     message: `Expected the status report to count ${supplied(atMost) ? 'at most ' : ''}${want} ${key}(s).`,
     cause: `it counts ${count}${report.entries[key].length ? `: ${report.entries[key].join(', ')}` : ''}`,
+    hint: 'Open /admin/reports/status to see each entry; a site build fixes what it reports.',
   });
 });
 
@@ -363,11 +367,12 @@ Then(/^the status report should count (at most )?(\d+) (errors?|warnings?)$/, as
 Then(/^the status report should( not)* list the (error|warning) "([^"]*)"$/, async function (notCase, key, title) {
   const report = await readStatusReport(this);
   const found = report.entries[key].some((entry) => entry.toLowerCase() === title.trim().toLowerCase());
-  if (!(notCase ? !found : found)) throw friendly({
+  if (!(notCase ? !found : found)) throw fail(this, {
     message: notCase
       ? `Expected the status report not to list the ${key} "${title}".`
       : `Expected the status report to list the ${key} "${title}".`,
     cause: report.entries[key].length ? `its ${key}s are: ${report.entries[key].join(', ')}` : `it lists no ${key}`,
+    hint: 'Pass the title of the entry as the status report (/admin/reports/status) prints it.',
   });
 });
 
@@ -394,7 +399,7 @@ Then(/^the "([^"]*)" menu should( not)* (?:contain|list) "([^"]*)"$/, async func
   }
   if (!machineName && /^[a-z0-9_-]+$/.test(menu)) machineName = menu;
   if (!machineName) {
-    throw friendly({
+    throw fail(this, {
       message: `No "${menu}" menu is listed on /admin/structure/menu.`,
       hint: 'Pass the menu label as the Menus page shows it, or its machine name.',
     });
@@ -402,11 +407,12 @@ Then(/^the "([^"]*)" menu should( not)* (?:contain|list) "([^"]*)"$/, async func
   const html = await adminHtml(this, `/admin/structure/menu/manage/${machineName}`, `the "${menu}" menu's edit page`);
   const titles = (html.match(/<a[^>]*class="[^"]*\bmenu-item__link\b[^"]*"[^>]*>[\s\S]*?<\/a>|<td[^>]*class="[^"]*menu-item-title[^"]*"[\s\S]*?<\/td>/g) || []).map(textOf);
   const found = titles.some((t) => t === linkTitle) || (html.match(/<tr[\s\S]*?<\/tr>/g) || []).some((row) => new RegExp(`(^|\\s)${escapeRe(linkTitle)}(\\s|$)`).test(textOf(row)));
-  if (!(notCase ? !found : found)) throw friendly({
+  if (!(notCase ? !found : found)) throw fail(this, {
     message: notCase
       ? `Expected the "${menu}" menu not to contain a "${linkTitle}" link.`
       : `Expected the "${menu}" menu to contain a "${linkTitle}" link.`,
     cause: titles.length ? `its links are: ${titles.join(', ')}` : 'the menu lists no links',
+    hint: 'Pass the title of the link as the menu\'s edit page lists it; add one with: When I add a menu link titled "..." to "/..." in the "main" menu',
   });
 });
 
@@ -431,9 +437,10 @@ Then(/^the front page path should( not)* be "([^"]*)"$/, async function (notCase
   const value = input && (input[0].match(/value="([^"]*)"/) || [])[1];
   const current = supplied(value) ? value : null;
   const matches = current === expected;
-  if (!(notCase ? !matches : matches)) throw friendly({
+  if (!(notCase ? !matches : matches)) throw fail(this, {
     message: notCase ? `Expected the front page path not to be "${expected}".` : `Expected the front page path to be "${expected}".`,
     cause: current === null ? 'the form has no front page field' : `it is "${current}"`,
+    hint: 'The front page path is set at /admin/config/system/site-information.',
   });
 });
 
@@ -450,9 +457,17 @@ Then(/^the front page path should( not)* be "([^"]*)"$/, async function (notCase
  *
  */
 Then(/^(?:(?:the )?page should( not)* have the canonical URL "([^"]*)"|(?:the )?canonical URL should( not)* end with "([^"]*)")$/, async function (notA, exact, notB, suffix) {
-  const href = await this.page.locator('link[rel="canonical"]').first().getAttribute('href').catch(() => null);
+  // A <link> is never visible: it is waited for in the markup.
+  const link = this.page.locator('link[rel="canonical"]').first();
+  let href = null;
+  try {
+    await link.waitFor({ state: 'attached', timeout: waitBudget(this, 'lookup') });
+    href = await link.getAttribute('href', { timeout: waitBudget(this, 'lookup') });
+  } catch (error) {
+    if (!isTimeout(error)) throw fail(this, { message: 'Could not read the canonical link of the page.', cause: error, hint: 'The page changed while it was read; wait for it to load first.' });
+  }
   if (!supplied(href)) {
-    throw friendly({
+    throw fail(this, {
       message: 'The page has no canonical link.',
       hint: 'Core adds <link rel="canonical"> to content pages; the front page and administration pages may carry none.',
     });
@@ -461,11 +476,12 @@ Then(/^(?:(?:the )?page should( not)* have the canonical URL "([^"]*)"|(?:the )?
   try { path = new URL(href, this.launchUrl).pathname; } catch (e) { /* keep as is */ }
   const notCase = supplied(exact) ? notA : notB;
   const matches = supplied(exact) ? path === exact : path.endsWith(suffix);
-  if (!(notCase ? !matches : matches)) throw friendly({
+  if (!(notCase ? !matches : matches)) throw fail(this, {
     message: notCase
       ? `Expected the canonical URL not to ${supplied(exact) ? 'be' : 'end with'} "${supplied(exact) ? exact : suffix}".`
       : `Expected the canonical URL to ${supplied(exact) ? 'be' : 'end with'} "${supplied(exact) ? exact : suffix}".`,
     cause: `it is "${href}"`,
+    hint: 'The canonical URL is the path alias of a content item when it has one, else /node/<nid>.',
   });
 });
 
@@ -489,17 +505,18 @@ Then(/^the "([^"]*)" meta tag should( not)* (be|contain) "([^"]*)"$/, async func
   }, name);
   if (!supplied(content)) {
     if (notCase) return;
-    throw friendly({
+    throw fail(this, {
       message: `The page has no "${name}" meta tag.`,
       hint: 'Pass the tag\'s name or property attribute as it appears in the markup.',
     });
   }
   const matches = mode === 'be' ? content.trim() === expected : content.includes(expected);
-  if (!(notCase ? !matches : matches)) throw friendly({
+  if (!(notCase ? !matches : matches)) throw fail(this, {
     message: notCase
       ? `Expected the "${name}" meta tag not to ${mode} "${expected}".`
       : `Expected the "${name}" meta tag to ${mode} "${expected}".`,
     cause: `it reads "${content}"`,
+    hint: 'Read the tag in the page source; the Metatag module or the theme decides what it says.',
   });
 });
 

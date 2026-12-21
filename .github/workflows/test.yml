@@ -34,9 +34,9 @@ env:
 
 jobs:
   cucumber:
-    name: Drupal ${{ matrix.drupal }}${{ matrix.db && format(' ({0})', matrix.db) || '' }}
+    name: Drupal ${{ matrix.drupal }}${{ matrix.db && format(' ({0})', matrix.db) || '' }}, Node.js ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       # cucumber.js leaves out the scenarios of the other major version.
       DRUPAL_MAJOR: ${{ matrix.major }}
@@ -46,20 +46,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The whole suite on each supported Drupal minor. The features hold
+          # The whole suite on each supported Drupal minor, on Node.js 24 and
+          # 26 (the floor of engines.node and the next LTS). The features hold
           # on all of them: the Standard install of 11.4 (Olivero and Claro)
-          # and the one of 11.5 and 12.0 (Default Admin) alike.
+          # and the one of 11.5 and 12.0 (Default Admin) alike. Each full lane
+          # runs the suite twice with the site's counts compared, then the
+          # assertions that must fail (tests/must-fail).
           - drupal: '11.4'
             major: '11'
             db: ''
+            node: '24'
+            suite: full
+          - drupal: '11.4'
+            major: '11'
+            db: ''
+            node: '26'
             suite: full
           - drupal: '11.5'
             major: '11'
             db: ''
+            node: '24'
+            suite: full
+          - drupal: '11.5'
+            major: '11'
+            db: ''
+            node: '26'
             suite: full
           - drupal: '12.0'
             major: '12'
             db: ''
+            node: '24'
+            suite: full
+          - drupal: '12.0'
+            major: '12'
+            db: ''
+            node: '26'
             suite: full
           # The optional provisioning feature on SQLite: its People filter
           # does not find a name with an underscore, which the provisioning
@@ -67,6 +88,7 @@ jobs:
           - drupal: '11.5'
             major: '11'
             db: sqlite
+            node: '24'
             suite: provisioning
 
     steps:
@@ -74,7 +96,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node }}
           cache: 'npm'
 
       - name: Install dependencies
@@ -114,9 +136,31 @@ jobs:
         if: matrix.suite == 'full'
         run: npm run test:dry
 
+      # A second green run, and the same counts after it, prove the suite
+      # leaves the site as it found it: what a scenario creates it removes.
+      - name: Count what the suite touches (content, terms, menu links, media, users, roles, layout overrides)
+        if: matrix.suite == 'full'
+        run: tests/seed/counts.sh | tee "$RUNNER_TEMP/counts-built.txt"
+
       - name: Run the suite
         if: matrix.suite == 'full'
         run: npm test
+
+      - name: Run the suite again (a run changes nothing on the site)
+        if: matrix.suite == 'full'
+        run: WEBSHIP_REPORT_DISABLE=1 npx cucumber-js --config cucumber.js --format summary --format json:tests/reports/cucumber_report_second_run.json
+
+      - name: Check the two runs left the site's counts as they were
+        if: matrix.suite == 'full'
+        run: |
+          tests/seed/counts.sh > "$RUNNER_TEMP/counts-run.txt"
+          diff -u "$RUNNER_TEMP/counts-built.txt" "$RUNNER_TEMP/counts-run.txt"
+
+      # Each scenario of tests/must-fail fails at its last step with the
+      # message it announces, the page and a hint, and no call log or stack.
+      - name: Run the assertions that must fail
+        if: matrix.suite == 'full'
+        run: npm run test:must-fail
 
       # The steps must not depend on the classes of core's themes: the scenarios
       # tagged @any-theme run again with Stark as the default theme, which
@@ -141,7 +185,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cucumber-report-drupal-${{ matrix.drupal }}
+          name: cucumber-report-drupal-${{ matrix.drupal }}${{ matrix.db && format('-{0}', matrix.db) || '' }}-node-${{ matrix.node }}
           path: |
             tests/reports/
             screenshots/
