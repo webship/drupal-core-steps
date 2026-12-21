@@ -63,15 +63,16 @@ function mergeSelectorPreset(world, file) {
   return added;
 }
 
-// webship-js fills the registries in a hook with the default order (10000);
-// this one runs right after it so the project's names are already in place.
-Before({ order: 10100 }, function () {
+// Hooks run in the order they are registered (cucumber-js has no `order`
+// option): webship-js, loaded first in cucumber.js, has filled the
+// registries with the project's names by now.
+Before(function () {
   mergeSelectorPreset(this, DRUPAL_SELECTORS_FILE);
 });
 
 // The World sets `assetsFolder` to webship-js's own `tests/assets/`; a project
 // that keeps fixtures under its own `tests/assets/` gets that folder instead.
-Before({ order: 1 }, function () {
+Before(function () {
   const projectAssets = path.resolve(process.cwd(), 'tests', 'assets');
   const current = this.assetsFolder ? path.resolve(this.assetsFolder) : '';
   const isPackageDefault = !current || current.includes(`${path.sep}node_modules${path.sep}webship-js${path.sep}`);

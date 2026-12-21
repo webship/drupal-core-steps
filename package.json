@@ -29,7 +29,8 @@
     "test:firefox": "BROWSER=firefox cucumber-js --config cucumber.js",
     "test:webkit": "BROWSER=webkit cucumber-js --config cucumber.js",
     "test:headed": "HEADLESS=false cucumber-js --config cucumber.js",
-    "generate-reports": "generate-reports"
+    "generate-reports": "generate-reports",
+    "test:must-fail": "node tests/check-must-fail.js"
   },
   "keywords": [
     "webship-js",
@@ -65,11 +66,11 @@
     "node": ">= 24.0"
   },
   "peerDependencies": {
-    "webship-js": "^2.0.6"
+    "webship-js": "^2.0.22"
   },
   "devDependencies": {
     "tsx": "^4.19.2",
-    "webship-js": "^2.0.15"
+    "webship-js": "^2.0.22"
   },
   "overrides": {
     "@cucumber/cucumber": "^12"

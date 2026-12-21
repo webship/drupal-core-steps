@@ -8,16 +8,20 @@
 // where core puts the section forms.
 
 const { When, Then } = require('@cucumber/cucumber');
-const assert = require('assert');
-const { waitForPageLoad, friendly } = require('webship-js/tests/step-definitions/webship');
 const {
-  WAIT_TIMEOUT,
+  waitForPageLoad,
+  waitBudget,
+  clickLocator,
+  ifShown,
+  pollPage,
+} = require('webship-js/tests/step-definitions/webship');
+const {
+  fail,
   VISIBLE_SUBMIT,
   budget,
   navigate,
   waitForState,
   submitInPage,
-  robustClick,
   currentNodeId,
 } = require('./drupal-helpers');
 
@@ -38,13 +42,16 @@ const OFF_CANVAS = '#drupal-off-canvas';
 When(/^(I |we )*(?:open|edit) the layout of the (?:content item|node) (?:I am|we are) viewing$/, async function (pronounCase) {
   const nid = await currentNodeId(this.page);
   if (!nid) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not determine which content item is being viewed.',
       hint: 'Open a content item\'s page first.',
     });
   }
   await navigate(this, `/node/${nid}/layout`);
-  await waitForState(this.page.locator('#layout-builder').first(), 'visible', `Expected the Layout Builder on /node/${nid}/layout (is the layout overridable for this content type?)`);
+  await waitForState(this.page.locator('#layout-builder').first(), 'visible', `Expected the Layout Builder on /node/${nid}/layout.`, {
+    world: this,
+    hint: 'Let the content type\'s display be overridden per item (Manage display, "Allow each content item to have its layout customized"), and log in as a user who may configure layouts.',
+  });
 });
 
 /**
@@ -63,30 +70,32 @@ When(/^(I |we )*(?:open|edit) the layout of the (?:content item|node) (?:I am|we
  */
 When(/^(I |we )*add an? "([^"]*)" section (?:at|to) the end of the layout$/, async function (pronounCase, layoutLabel) {
   const builder = this.page.locator('#layout-builder').first();
-  await waitForState(builder, 'visible', 'Expected the Layout Builder on the page');
+  await waitForState(builder, 'visible', 'Expected the Layout Builder on the page.', {
+    world: this,
+    hint: 'Open it first: When I open the layout of the content item I am viewing',
+  });
   const addLinks = this.page.locator('#layout-builder .layout-builder__link--add');
-  const count = await addLinks.count();
-  if (!count) {
-    throw friendly('The Layout Builder shows no "Add section" link.');
-  }
-  await robustClick(addLinks.nth(count - 1));
+  await waitForState(addLinks.first(), 'visible', 'The Layout Builder shows no "Add section" link.', {
+    world: this,
+    timeout: waitBudget(this, 'lookup'),
+    hint: 'Log in as a user who may configure this layout.',
+  });
+  await clickLocator(this.page, addLinks.last(), 'Add section', { world: this });
   // Each choice is a link holding an SVG icon (whose <title>s repeat the
   // region names) and a <div> with the layout label; match the <div>.
   const escaped = layoutLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const choice = this.page.locator(`${OFF_CANVAS} .layout-selection a, ${OFF_CANVAS} a`)
     .filter({ has: this.page.locator('div').filter({ hasText: new RegExp(`^\\s*${escaped}\\s*$`, 'i') }) })
     .first();
-  try {
-    await choice.waitFor({ state: 'visible', timeout: WAIT_TIMEOUT });
-  } catch (error) {
-    const offered = await this.page.locator(`${OFF_CANVAS} a > div`).allTextContents().catch(() => []);
-    throw friendly({
+  if (!(await ifShown(choice, waitBudget(this, 'page')))) {
+    const offered = await this.page.locator(`${OFF_CANVAS} a > div`).allTextContents();
+    throw fail(this, {
       message: `The "${layoutLabel}" layout is not offered for a new section.`,
       cause: offered.length ? `the choices are: ${offered.map((s) => s.trim()).filter(Boolean).join(', ')}` : 'the off-canvas dialog did not open',
       hint: 'Use the layout label as Layout Builder lists it (core ships One, Two, Three and Four column).',
     });
   }
-  await robustClick(choice);
+  await clickLocator(this.page, choice, layoutLabel, { world: this });
   await waitForPageLoad(this.page, budget(this));
 });
 
@@ -104,9 +113,15 @@ When(/^(I |we )*add an? "([^"]*)" section (?:at|to) the end of the layout$/, asy
  */
 When(/^(I |we )*(?:save|confirm) the section$/, async function (pronounCase) {
   const button = this.page.locator(`${OFF_CANVAS} input[type="submit"][value="Add section"], ${OFF_CANVAS} input[type="submit"][value="Update"], ${OFF_CANVAS} button:has-text("Add section"), ${OFF_CANVAS} input[type="submit"]`).first();
-  await waitForState(button, 'visible', 'Expected the section form in the off-canvas dialog');
-  await robustClick(button);
-  await this.page.locator(OFF_CANVAS).first().waitFor({ state: 'hidden', timeout: WAIT_TIMEOUT }).catch(() => {});
+  await waitForState(button, 'visible', 'Expected the section form in the off-canvas dialog.', {
+    world: this,
+    hint: 'Choose a layout first: When I add a "Two column" section at the end of the layout',
+  });
+  await clickLocator(this.page, button, 'Add section', { world: this });
+  await waitForState(this.page.locator(OFF_CANVAS).first(), 'hidden', 'The off-canvas dialog did not close after the section was saved.', {
+    world: this,
+    hint: 'The dialog stays open when the section form refuses a value; it says what it refused.',
+  });
   await waitForPageLoad(this.page, budget(this));
 });
 
@@ -123,10 +138,16 @@ When(/^(I |we )*(?:save|confirm) the section$/, async function (pronounCase) {
  *
  */
 When(/^(I |we )*save the layout$/, async function (pronounCase) {
-  await waitForState(this.page.locator('#layout-builder').first(), 'attached', 'Expected the Layout Builder on the page');
+  await waitForState(this.page.locator('#layout-builder').first(), 'attached', 'Expected the Layout Builder on the page.', {
+    world: this,
+    hint: 'Open it first: When I open the layout of the content item I am viewing',
+  });
   const found = await submitInPage(this, 'form[id*="layout-builder-form"] #edit-submit, form[id*="layout-builder-form"] input[value="Save layout"], #edit-submit', 'form[id*="layout-builder-form"]');
   if (!found) {
-    throw friendly('The Layout Builder form has no "Save layout" button.');
+    throw fail(this, {
+      message: 'The Layout Builder form has no "Save layout" button.',
+      hint: 'Open the layout first: When I open the layout of the content item I am viewing',
+    });
   }
 });
 
@@ -143,16 +164,16 @@ When(/^(I |we )*save the layout$/, async function (pronounCase) {
 Then(/^the layout should( not)* have (\d+) sections?$/, async function (notCase, expected) {
   const sections = this.page.locator('#layout-builder .layout-builder__section');
   const want = parseInt(expected, 10);
-  try {
-    await this.page.waitForFunction(({ want, negated }) => {
-      const n = document.querySelectorAll('#layout-builder .layout-builder__section').length;
-      return negated ? n !== want : n === want;
-    }, { want, negated: Boolean(notCase) }, { timeout: budget(this) + 5000 });
-  } catch (error) {
+  const holds = await pollPage(this.page, ({ want, negated }) => {
+    const n = document.querySelectorAll('#layout-builder .layout-builder__section').length;
+    return negated ? n !== want : n === want;
+  }, { want, negated: Boolean(notCase) }, waitBudget(this, 'step'));
+  if (!holds) {
     const n = await sections.count();
-    throw friendly({
+    throw fail(this, {
       message: notCase ? `Expected the layout not to have ${want} section(s).` : `Expected the layout to have ${want} section(s).`,
       cause: `it has ${n}`,
+      hint: 'Open the layout first (When I open the layout of the content item I am viewing); a saved section counts once "I save the section" has run.',
     });
   }
 });
@@ -174,14 +195,17 @@ Then(/^the layout should( not)* have (\d+) sections?$/, async function (notCase,
 When(/^(I |we )*discard the (?:unsaved )?layout changes$/, async function (pronounCase) {
   const nid = await currentNodeId(this.page);
   if (!nid) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not determine which content item is being viewed.',
       hint: 'Open the content item (or its layout) first.',
     });
   }
   await navigate(this, `/node/${nid}/layout/discard-changes`);
   const confirm = this.page.locator('form.confirmation #edit-submit, ' + VISIBLE_SUBMIT).first();
-  await waitForState(confirm, 'visible', `Expected the discard confirmation form on /node/${nid}/layout/discard-changes (is the layout overridable for this content type?)`);
+  await waitForState(confirm, 'visible', `Expected the discard confirmation form on /node/${nid}/layout/discard-changes.`, {
+    world: this,
+    hint: 'The layout of this content type must be overridable per item, and the session must be allowed to configure it.',
+  });
   await submitInPage(this, 'form.confirmation [data-drupal-selector="edit-submit"], form.confirmation #edit-submit, #edit-submit', 'form.confirmation');
 });
 
@@ -201,13 +225,16 @@ When(/^(I |we )*discard the (?:unsaved )?layout changes$/, async function (prono
 When(/^(I |we )*revert the layout (?:to the defaults?|override)$/, async function (pronounCase) {
   const nid = await currentNodeId(this.page);
   if (!nid) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not determine which content item is being viewed.',
       hint: 'Open the content item (or its layout) first.',
     });
   }
   await navigate(this, `/node/${nid}/layout/revert`);
   const confirm = this.page.locator('form.confirmation #edit-submit, ' + VISIBLE_SUBMIT).first();
-  await waitForState(confirm, 'visible', `Expected the revert confirmation form on /node/${nid}/layout/revert`);
+  await waitForState(confirm, 'visible', `Expected the revert confirmation form on /node/${nid}/layout/revert.`, {
+    world: this,
+    hint: 'The item must have an overridden layout to revert; save one first (When I save the layout).',
+  });
   await submitInPage(this, 'form.confirmation #edit-submit, #edit-submit', 'form.confirmation');
 });

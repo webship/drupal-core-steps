@@ -7,9 +7,9 @@
 // a content item under core's Content Moderation module.
 
 const { When, Then } = require('@cucumber/cucumber');
-const assert = require('assert');
-const { friendly } = require('webship-js/tests/step-definitions/webship');
+const { eventually } = require('webship-js/tests/step-definitions/webship');
 const {
+  fail,
   joinUrl,
   waitForState,
   submitInPage,
@@ -44,7 +44,7 @@ Then(/^the "([^"]*)" content type should( not)* exist$/, async function (label, 
   const url = joinUrl(this.launchUrl, '/admin/structure/types');
   const response = await this.page.request.get(url, { failOnStatusCode: false });
   if (response.status() !== 200) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not read the content types administration page.',
       cause: `${url} answered ${response.status()}`,
       hint: 'Log in first as a user who may administer content types.',
@@ -54,11 +54,12 @@ Then(/^the "([^"]*)" content type should( not)* exist$/, async function (label, 
   const rows = html.match(/<tr[\s\S]*?<\/tr>/g) || [];
   const text = (s) => s.replace(/<[^>]+>/g, ' ').replace(/&#039;|&quot;/g, '\'').replace(/\s+/g, ' ');
   const found = rows.some((row) => new RegExp(`(^|\\s)${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`).test(text(row)));
-  if (!(notCase ? !found : found)) throw friendly({
+  if (!(notCase ? !found : found)) throw fail(this, {
     message: notCase
       ? `Expected no "${label}" content type, but it is listed.`
       : `Expected a "${label}" content type, but none is listed.`,
     cause: `the listing has ${rows.length} row(s)`,
+    hint: 'Pass the label of the content type as /admin/structure/types lists it.',
   });
 });
 
@@ -85,7 +86,7 @@ Then(/^the "([^"]*)" content type should( not)* exist$/, async function (label, 
 When(/^(I |we )*save the (?:content|content item|node)$/, async function (pronounCase) {
   const found = await submitInPage(this, SELECTORS.saveButton, 'form.node-form');
   if (!found) {
-    throw friendly({
+    throw fail(this, {
       message: 'No Save button was found on the node form.',
       hint: 'Open a content add or edit form first; the step submits the sticky "Save" clone or the form\'s own "#edit-submit".',
     });
@@ -114,7 +115,7 @@ When(/^(I |we )*save the (?:content|content item|node)$/, async function (pronou
 When(/^(I |we )*try to save the (?:content|content item|node)$/, async function (pronounCase) {
   const found = await submitInPage(this, SELECTORS.saveButton, 'form.node-form');
   if (!found) {
-    throw friendly({
+    throw fail(this, {
       message: 'No Save button was found on the node form.',
       hint: 'Open a content add or edit form first; the step submits the sticky "Save" clone or the form\'s own "#edit-submit".',
     });
@@ -153,15 +154,16 @@ Then(/^the "([^"]*)" field should block submission as required$/, async function
       return found;
     });
   }
-  if (!(invalid.length > 0)) throw friendly({
+  if (!(invalid.length > 0)) throw fail(this, {
     message: 'Expected the form to be blocked by an empty required field.',
     cause: 'every field of the forms on the page passes the browser\'s validation',
     hint: 'A form with the "novalidate" attribute is validated by the server instead: assert its error message.',
   });
   const wanted = label.trim().toLowerCase();
-  if (!invalid.some((field) => field.label.toLowerCase().includes(wanted) || field.name.toLowerCase() === wanted)) throw friendly({
+  if (!invalid.some((field) => field.label.toLowerCase().includes(wanted) || field.name.toLowerCase() === wanted)) throw fail(this, {
     message: `Expected the "${label}" field to block submission.`,
     cause: `the blocking fields are: ${invalid.map((field) => `"${field.label}" (${field.message})`).join(', ')}`,
+    hint: 'Pass the label of the field as the form prints it, or its name.',
   });
 });
 
@@ -206,7 +208,7 @@ Then(/^the "([^"]*)" field should be (?:refused|reported) as required$/, async f
     return byBrowser || byServer;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: `Expected the "${label}" field to be refused as required.`,
     cause: `the browser holds back ${seen.blocked.length ? seen.blocked.map((field) => `"${field.label}"`).join(', ') : 'no field'}, and the page shows ${seen.errors ? `the errors "${seen.errors}"` : 'no error message'}`,
     hint: 'Submit the form first with a step that expects a refusal ("I try to save the content", "I submit the contact form ...").',
@@ -230,30 +232,33 @@ Then(/^the (?:content )?moderation state should( not)* be "([^"]*)"$/, async fun
   const control = this.page.locator(SELECTORS.moderationControl).first();
   const badge = this.page.locator('.top-bar .toolbar-badge').first();
   const select = this.page.locator('select[name="moderation_state[0][state]"]').first();
-  let current = null;
-  if (await control.count()) {
-    await waitForState(control, 'attached', 'Expected the content moderation control');
-    const text = ((await control.textContent()) || '').replace(/\s+/g, ' ').trim();
-    const match = text.match(/(?:Moderation state|Current state)\s*:?\s*([A-Za-z][A-Za-z ]*?)(?:\s+(?:Change to|Log message|Apply)|$)/i);
-    current = match ? match[1].trim() : text;
-  } else if (await badge.count()) {
-    // The Navigation top bar shows the state as a badge next to the title;
-    // core hides the control form once no transition is available.
-    current = ((await badge.textContent()) || '').replace(/\s+/g, ' ').trim();
-  } else if (await select.count()) {
-    current = await select.evaluate((el) => (el.options[el.selectedIndex] || {}).text || el.value);
-  } else {
-    throw friendly({
-      message: 'No moderation control was found on the page.',
-      hint: 'Open a moderated content item (or its form) as a user who may see its moderation state; the Content Moderation module must apply a workflow to its content type.',
-    });
-  }
-  const matches = current.toLowerCase().includes(state.toLowerCase());
-  if (!(notCase ? !matches : matches)) throw friendly({
+  // The state as the page shows it now, from the first of the three places
+  // that is on the page; null while none of them is.
+  const read = async () => {
+    if (await control.count()) {
+      const text = ((await control.textContent()) || '').replace(/\s+/g, ' ').trim();
+      const match = text.match(/(?:Moderation state|Current state)\s*:?\s*([A-Za-z][A-Za-z ]*?)(?:\s+(?:Change to|Log message|Apply)|$)/i);
+      return match ? match[1].trim() : text;
+    }
+    if (await badge.count()) {
+      // The Navigation top bar shows the state as a badge next to the title;
+      // core hides the control form once no transition is available.
+      return ((await badge.textContent()) || '').replace(/\s+/g, ' ').trim();
+    }
+    if (await select.count()) {
+      return select.evaluate((el) => (el.options[el.selectedIndex] || {}).text || el.value);
+    }
+    return null;
+  };
+  const wanted = state.toLowerCase();
+  await eventually(this, read, (current) => current !== null && (current.toLowerCase().includes(wanted) !== Boolean(notCase)), {
     message: notCase
       ? `Expected the moderation state not to be "${state}".`
       : `Expected the moderation state to be "${state}".`,
-    cause: `the control reads "${current}"`,
+    found: (current) => (current === null || current === undefined)
+      ? 'no moderation control on the page'
+      : `the control reads "${current}"`,
+    hint: 'Open a moderated content item (or its form) as a user who may see its moderation state; the Content Moderation module must apply a workflow to its content type.',
   });
 });
 
@@ -278,7 +283,7 @@ When(/^(I |we )*change the (?:content )?moderation state to "([^"]*)"$/, async f
   const options = await select.evaluate((el) => [...el.options].map((o) => ({ text: o.text.trim(), value: o.value })));
   const option = options.find((o) => o.text.toLowerCase() === state.toLowerCase()) || options.find((o) => o.value === state);
   if (!option) {
-    throw friendly({
+    throw fail(this, {
       message: `The moderation state "${state}" is not offered.`,
       cause: `the choices are: ${options.map((o) => o.text).join(', ')}`,
       hint: 'The workflow decides which transitions this role may take from the current state.',
@@ -287,7 +292,7 @@ When(/^(I |we )*change the (?:content )?moderation state to "([^"]*)"$/, async f
   await select.selectOption(option.value);
   const found = await submitInPage(this, 'form.content-moderation-entity-moderation-form #edit-submit, .entity-moderation-form #edit-submit, .entity-moderation-form input[type="submit"]', 'form.content-moderation-entity-moderation-form');
   if (!found) {
-    throw friendly({
+    throw fail(this, {
       message: 'The moderation control has no Apply button to submit.',
       hint: 'The control form renders under a moderated content item for a user who may change its state; check the role\'s workflow permissions.',
     });

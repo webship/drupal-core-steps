@@ -30,15 +30,19 @@
 // element" are webship-js steps and belong in the feature file as such.
 
 const { Given, When, Then, Before } = require('@cucumber/cucumber');
-const assert = require('assert');
 const {
-  gotoUrl,
   waitForPageLoad,
   fillField,
-  friendly,
+  fillLocator,
+  waitBudget,
+  eventually,
+  clickLocator,
+  ifShown,
+  setChecked,
+  pollPage,
 } = require('webship-js/tests/step-definitions/webship');
 const {
-  WAIT_TIMEOUT,
+  fail,
   VISIBLE_SUBMIT,
   LOGIN_FORM,
   supplied,
@@ -56,7 +60,6 @@ const {
   submitInPage,
   failIfSubmitBlocked,
   loginWithForm,
-  robustClick,
   setCkeditorData,
   checkboxStateByLabel,
   checkboxStateByHandle,
@@ -215,10 +218,10 @@ const SITE_HINTS = {
 async function explainMissing(world, path, what, hint) {
   const status = await sessionStatus(world.page, joinUrl(world.launchUrl, path)).catch(() => 0);
   if (status === 404) {
-    return friendly({ message: `The site has no ${what}.`, cause: `${path} answered 404`, hint });
+    return fail(world, { message: `The site has no ${what}.`, cause: `${path} answered 404`, hint });
   }
   if (status === 403) {
-    return friendly({
+    return fail(world, {
       message: `The current session may not use ${what}.`,
       cause: `${path} answered 403`,
       hint: 'Log in as a user whose role has the permission the page needs.',
@@ -238,14 +241,15 @@ async function explainMissing(world, path, what, hint) {
  */
 async function nodeAddForm(world, contentType) {
   const titleField = world.page.locator('#edit-title-0-value').first();
-  const there = await titleField.waitFor({ state: 'visible', timeout: budget(world) + 2000 }).then(() => true).catch(() => false);
+  const there = await ifShown(titleField, waitBudget(world, 'step'));
   if (!there) {
     const problem = await explainMissing(world, `/node/add/${contentType}`, `"${contentType}" content type`, SITE_HINTS.contentType);
     if (problem) throw problem;
     await waitForState(
       titleField,
       'visible',
-      `Expected the node form's title field ("#edit-title-0-value") on /node/add/${contentType}`
+      `Expected the node form's title field ("#edit-title-0-value") on /node/add/${contentType}.`,
+      { world, hint: SITE_HINTS.contentType }
     );
   }
   return titleField;
@@ -260,13 +264,17 @@ async function nodeAddForm(world, contentType) {
 // second request instead, which turns every MISS into a HIT.
 // ---------------------------------------------------------------------------
 
-Before({ order: 110 }, async function () {
+// Hooks run in the order they are registered (cucumber-js has no `order`
+// option): webship-js, loaded first, has opened the page by now.
+Before(async function () {
   if (!this.page) return;
   this._drupalResponseHeaders = null;
+  this._drupalResponseStatus = null;
   this.page.on('response', (response) => {
     try {
       if (response.request().isNavigationRequest() && response.frame() === this.page.mainFrame()) {
         this._drupalResponseHeaders = response.headers();
+        this._drupalResponseStatus = response.status();
       }
     } catch {
       // A response that outlives its frame cannot be attributed; ignore it.
@@ -282,7 +290,7 @@ Before({ order: 110 }, async function () {
  */
 function navigationHeaders(world) {
   if (!world._drupalResponseHeaders) {
-    throw friendly({
+    throw fail(world, {
       message: 'No page response has been recorded yet.',
       hint: 'Open a page first (Given I am on the homepage), then assert on its response headers.',
     });
@@ -303,12 +311,10 @@ function navigationHeaders(world) {
  *     editor: { username: 'editor', password: process.env.DRUPAL_EDITOR_PASS || 'editor' },
  *   }
  *
- * Opens `/user/login`, fills `#edit-name` and `#edit-pass` and submits by
- * dispatching the submit button's click inside the page, with the navigation
- * wait armed in the same `Promise.all`, then settles the landing page. The
- * in-page submit is what keeps the login reliable under a sticky bar, a chat
- * widget or a cookie banner that covers the button and would otherwise turn a
- * pointer click into an actionability timeout.
+ * Opens `/user/login`, fills `#edit-name` and `#edit-pass`, presses
+ * "Log in" the way a person does, then proves the session is open from what
+ * the page shows. When something covers the button (a sticky bar, a chat
+ * widget, a cookie banner), the step says what is on top of it.
  *
  * For suites that log in often, pair it once with webship-js's "I save the
  * auth state to" step and restore that state in the other scenarios.
@@ -323,9 +329,9 @@ function navigationHeaders(world) {
 Given(/^(I am |we are )*a logged in user with( the)*( username)* "([^"]*)?"( user)*$/, async function (pronounCase, theCase, usernameCase, handle, userCase) {
   const user = resolveUser(this, handle);
   if (!supplied(user.password)) {
-    throw friendly({
+    throw fail(this, {
       message: `User "${handle}" has no password configured.`,
-      hint: 'Set users.<handle>.password in cucumber.js worldParameters (an environment variable is the usual source).',
+      hint: `Set users.<handle>.password in cucumber.js worldParameters (an environment variable is the usual source), or WEBSHIP_USER_${String(handle).toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_PASSWORD.`,
     });
   }
   await loginWithForm(this, user.username, user.password);
@@ -346,11 +352,16 @@ Given(/^(I am |we are )*a logged in user with( the)*( username)* "([^"]*)?"( use
  *
  */
 When(/^(I |we )*(?:log in|sign in) as "([^"]*)?" with password "([^"]*)?"$/, async function (pronounCase, username, password) {
-  const defaultTime = this.minWaitTime.page || 3000;
   await fillField(this.page, 'name', username);
   await fillField(this.page, 'pass', password);
-  await submitInPage(this, `${LOGIN_FORM.split(', ').map((form) => `${form} [data-drupal-selector="edit-submit"]`).join(', ')}, #edit-submit`, LOGIN_FORM);
-  await waitForPageLoad(this.page, defaultTime);
+  const found = await submitInPage(this, `${LOGIN_FORM.split(', ').map((form) => `${form} [data-drupal-selector="edit-submit"]`).join(', ')}, #edit-submit`, LOGIN_FORM);
+  if (!found) {
+    throw fail(this, {
+      message: 'The page shows no "Log in" button.',
+      hint: 'Open the login page first: Given I am on the login page',
+    });
+  }
+  await waitForPageLoad(this.page, budget(this));
 });
 
 /**
@@ -358,8 +369,9 @@ When(/^(I |we )*(?:log in|sign in) as "([^"]*)?" with password "([^"]*)?"$/, asy
  *
  * As of core 10.3 a bare GET to `/user/logout` no longer ends the session: it
  * renders a CSRF-protected confirmation form (`#user-logout-confirm`) instead.
- * This step submits that confirmation when it appears, and falls through
- * unchanged on older versions that log out on the GET itself.
+ * This step presses that form's button when it shows (within the lookup
+ * length), and falls through unchanged on older versions that log out on
+ * the GET itself.
  *
  * Example #1: When I log out
  * Example #2: And we log out
@@ -369,21 +381,17 @@ When(/^(I |we )*(?:log in|sign in) as "([^"]*)?" with password "([^"]*)?"$/, asy
  *
  */
 When(/^(I |we )*(?:log ?out|sign out)$/, async function (pronounCase) {
-  const defaultTime = this.minWaitTime.page || 3000;
-  await gotoUrl(this.page, this.launchUrl + '/user/logout');
-  await this.page.waitForSelector('body', { state: 'attached', timeout: WAIT_TIMEOUT });
-  await waitForPageLoad(this.page, defaultTime);
-  const confirmSubmit = this.page.locator('#user-logout-confirm #edit-submit');
-  if (await confirmSubmit.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await confirmSubmit.click();
-    await waitForPageLoad(this.page, defaultTime);
-  }
+  await navigate(this, '/user/logout');
+  const confirmSubmit = this.page.locator('#user-logout-confirm #edit-submit, #user-logout-confirm [data-drupal-selector="edit-submit"]');
+  await ifShown(confirmSubmit, this, async () => {
+    await submitInPage(this, '#user-logout-confirm [data-drupal-selector="edit-submit"], #user-logout-confirm #edit-submit', '#user-logout-confirm');
+  });
 });
 
 /**
  * Make sure the session is anonymous: drop the browser's cookies and web
- * storage, reload, then confirm by opening `/user/login` and seeing the login
- * form (an authenticated visitor is redirected to their profile instead).
+ * storage, then confirm by opening `/user/login` and seeing the login form
+ * (an authenticated visitor is redirected to their profile instead).
  *
  * The companion of the login step above for the "Given" half of an
  * access-control scenario. webship-js's "I am an anonymous user" clears the
@@ -399,13 +407,14 @@ When(/^(I |we )*(?:log ?out|sign out)$/, async function (pronounCase) {
  */
 Given(/^(I am |we are )*not logged in$/, async function (pronounCase) {
   await this.context.clearCookies();
-  await this.page.evaluate(() => {
-    try { window.localStorage.clear(); } catch (e) { /* storage may be unavailable */ }
-    try { window.sessionStorage.clear(); } catch (e) { /* storage may be unavailable */ }
-  }).catch(() => {});
+  // Web storage belongs to a site: only a page of one has any to drop.
   if (/^https?:/.test(this.page.url())) {
-    await this.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    await this.page.evaluate(() => {
+      try { window.localStorage.clear(); } catch (e) { /* storage may be unavailable */ }
+      try { window.sessionStorage.clear(); } catch (e) { /* storage may be unavailable */ }
+    });
   }
+  // A new page load, with no cookie and no storage.
   await navigate(this, '/user/login');
   await assertPresence(
     this.page.locator(FORMS.login.selector).first(),
@@ -431,7 +440,7 @@ Given(/^(I am |we are )*not logged in$/, async function (pronounCase) {
 Then(/^(I |we )*should( not)* be (?:logged in|signed in|authenticated)$/, async function (pronounCase, notCase) {
   const expected = !notCase;
   if (await waitForAuthenticated(this, budget(this), expected)) return;
-  throw friendly({
+  throw fail(this, {
     message: expected ? 'Expected an authenticated session.' : 'Expected an anonymous session.',
     cause: expected
       ? 'The page shows no sign of a session (the "user-logged-in" body class, drupalSettings.user.uid, a logout link) and /user/login still serves the form.'
@@ -458,10 +467,15 @@ Then(/^(I |we )*should( not)* be (?:logged in|signed in|authenticated)$/, async 
  *
  */
 When(/^(I |we )*request a (?:new password|password reset) for "([^"]*)?"$/, async function (pronounCase, identifier) {
-  const defaultTime = this.minWaitTime.page || 3000;
   await fillField(this.page, 'name', identifier);
-  await submitInPage(this, 'form[data-drupal-selector="user-pass"] [data-drupal-selector="edit-submit"], #user-pass #edit-submit, #edit-submit', '#user-pass, form.user-pass');
-  await waitForPageLoad(this.page, defaultTime);
+  const found = await submitInPage(this, 'form[data-drupal-selector="user-pass"] [data-drupal-selector="edit-submit"], #user-pass #edit-submit, #edit-submit', '#user-pass, form.user-pass');
+  if (!found) {
+    throw fail(this, {
+      message: 'The page shows no password reset form to submit.',
+      hint: 'Open it first: Given I am on the password reset page',
+    });
+  }
+  await waitForPageLoad(this.page, budget(this));
 });
 
 // ---------------------------------------------------------------------------
@@ -489,10 +503,7 @@ When(/^(I |we )*request a (?:new password|password reset) for "([^"]*)?"$/, asyn
  *
  */
 Given(/^(I am |we are )*on the (login|sign-?in|registration|register|sign[ -]?up|password reset|reset password|forgot password|content search|search|contact[ -]?us|contact|administration|admin|content overview|people|user administration|modules?|appearance|status report|add content|content creation|user profile|my account|site information) page$/, async function (pronounCase, pageName) {
-  const defaultTime = this.minWaitTime.page || 3000;
-  await gotoUrl(this.page, this.launchUrl + ROUTES[canonicalName(pageName)]);
-  await this.page.waitForSelector('body', { state: 'attached', timeout: WAIT_TIMEOUT });
-  await waitForPageLoad(this.page, defaultTime);
+  await navigate(this, ROUTES[canonicalName(pageName)]);
 });
 
 /**
@@ -520,7 +531,7 @@ Then(/^(I |we )*should( not)* see the (login|sign-?in|registration|register|sign
   // is the form a person sees.
   const visibleForm = this.page.locator(form.selector).locator('visible=true').first();
   try {
-    await assertPresence(visibleForm, notCase, `the ${name} form ("${form.selector}")`);
+    await assertPresence(visibleForm, notCase, `the ${name} form ("${form.selector}")`, { world: this });
   } catch (error) {
     const hint = { contact: SITE_HINTS.contact, search: SITE_HINTS.search }[name];
     const here = new URL(this.page.url());
@@ -529,7 +540,7 @@ Then(/^(I |we )*should( not)* see the (login|sign-?in|registration|register|sign
   }
   if (notCase) return;
   for (const field of form.fields) {
-    await assertPresence(this.page.locator(field).first(), undefined, `the field "${field}"`);
+    await assertPresence(this.page.locator(field).first(), undefined, `the field "${field}"`, { world: this });
   }
 });
 
@@ -554,19 +565,19 @@ Then(/^(I |we )*should( not)* see the (login|sign-?in|registration|register|sign
  */
 Then(/^the site generator should( not)* be "([^"]*)"$/, async function (notCase, expected) {
   const meta = this.page.locator('meta[name="Generator"]');
-  const count = await meta.count();
-  const content = count ? ((await meta.first().getAttribute('content')) || '').trim() : '';
   const wanted = String(expected || '').trim();
-  const matches = wanted !== '' && content.toLowerCase().startsWith(wanted.toLowerCase())
+  // The tag as the page has it now: null while there is none.
+  const read = async () => ((await meta.count()) ? ((await meta.first().getAttribute('content')) || '').trim() : null);
+  const matches = (content) => content !== null && wanted !== '' && content.toLowerCase().startsWith(wanted.toLowerCase())
     && !/[A-Za-z0-9.]/.test(content.charAt(wanted.length));
-
-  if (!(notCase ? !matches : matches)) throw friendly({
+  await eventually(this, read, (content) => (notCase ? !matches(content) : matches(content)), {
+    timeout: notCase ? budget(this) : waitBudget(this, 'step'),
     message: notCase
       ? `Expected the site not to report "${wanted}" as its generator.`
       : `Expected the site to report "${wanted}" as its generator.`,
-    cause: count
-      ? `the Generator meta tag reads "${content}"`
-      : 'the page has no <meta name="Generator"> tag',
+    found: (content) => (content === null || content === undefined
+      ? 'the page has no <meta name="Generator"> tag'
+      : `the Generator meta tag reads "${content}"`),
     hint: 'The System module prints this tag; a site can remove it in its settings or with a module.',
   });
 });
@@ -586,10 +597,10 @@ Then(/^the site generator should( not)* be "([^"]*)"$/, async function (notCase,
  */
 Then(/^the core (?:JavaScript|javascript) settings should( not)* be initialized$/, async function (notCase) {
   const tag = this.page.locator('script[data-drupal-selector="drupal-settings-json"]');
-  await assertPresence(tag, notCase, 'the settings payload (\'script[data-drupal-selector="drupal-settings-json"]\')', { attached: true });
+  await assertPresence(tag, notCase, 'the settings payload (\'script[data-drupal-selector="drupal-settings-json"]\')', { attached: true, world: this });
   if (notCase) return;
   const initialized = await this.page.evaluate(() => typeof window.drupalSettings === 'object' && window.drupalSettings !== null);
-  if (!initialized) throw friendly({
+  if (!initialized) throw fail(this, {
     message: 'Expected the core JavaScript settings object to be initialized.',
     cause: 'the settings payload is in the markup but `window.drupalSettings` is not an object',
     hint: 'Core\'s drupal.js builds it from the payload: check the page for a JavaScript error that stopped it.',
@@ -634,7 +645,7 @@ Then(/^(I |we )*should( not)* (?:be on|land on) the front page$/, async function
     return notCase ? !seen.front : seen.front;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: notCase ? 'Expected not to be on the front page.' : 'Expected to be on the front page.',
     cause: seen.by,
     hint: 'The front page is the path set at /admin/config/system/site-information.',
@@ -673,7 +684,7 @@ Then(/^(I |we )*should( not)* be on an admin(?:istration)? page$/, async functio
     return notCase ? !seen.admin : seen.admin;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: notCase ? 'Expected not to be on an administration page.' : 'Expected to be on an administration page.',
     cause: seen.by,
     hint: 'A route is an administration route when its definition sets "_admin_route"; a 403 or 404 page is not one.',
@@ -747,7 +758,7 @@ Then(/^(I |we )*should( not)* see the (?:admin )?navigation sidebar$/, async fun
  */
 Then(/^(I |we )*should( not)* see the breadcrumbs?(?: trail)?$/, async function (pronounCase, notCase) {
   const selector = namedSelector(this, 'breadcrumb', BREADCRUMB);
-  await assertPresence(this.page.locator(selector).first(), notCase, `the breadcrumb ("${selector}")`);
+  await assertPresence(this.page.locator(selector).first(), notCase, `the breadcrumb ("${selector}")`, { world: this });
 });
 
 /**
@@ -765,7 +776,7 @@ Then(/^(I |we )*should( not)* see the breadcrumbs?(?: trail)?$/, async function 
  */
 Then(/^(I |we )*should( not)* see the (?:primary )?(?:local tasks|tabs)$/, async function (pronounCase, notCase) {
   const selector = namedSelector(this, 'local tasks', '[aria-labelledby="primary-tabs-title"], .tabs--primary, nav.tabs');
-  await assertPresence(this.page.locator(selector).first(), notCase, `the local tasks ("${selector}")`);
+  await assertPresence(this.page.locator(selector).first(), notCase, `the local tasks ("${selector}")`, { world: this });
 });
 
 /**
@@ -795,8 +806,8 @@ Then(/^(I |we )*should( not)* see the page (?:title|heading) "([^"]*)?"$/, async
     const found = texts.some((text) => text.includes(wanted));
     return notCase ? !found : found;
   };
-  if (await pollUntil(check, notCase ? budget(this) : WAIT_TIMEOUT, this.page)) return;
-  throw friendly({
+  if (await pollUntil(check, notCase ? budget(this) : waitBudget(this, 'page'), this.page)) return;
+  throw fail(this, {
     message: notCase
       ? `Expected the page title not to contain "${wanted}".`
       : `Expected the page title to contain "${wanted}".`,
@@ -924,7 +935,7 @@ Then(/^(I |we )*should( not)* be on an? "([^"]*)?"(?: content)? page$/, async fu
     return notCase ? !seen.is : seen.is;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: notCase
       ? `Expected the page not to show "${type}" content.`
       : `Expected the page to show "${type}" content.`,
@@ -951,12 +962,16 @@ Then(/^(I |we )*should( not)* be on an? "([^"]*)?"(?: content)? page$/, async fu
  *
  */
 When(/^(I |we )*create an? "([^"]*)?" (?:content item|node) (?:titled|with title) "([^"]*)?"$/, async function (pronounCase, contentType, title) {
-  const defaultTime = this.minWaitTime.page || 3000;
-  await gotoUrl(this.page, `${this.launchUrl}/node/add/${contentType}`);
-  await waitForPageLoad(this.page, defaultTime);
+  await navigate(this, `/node/add/${contentType}`);
   const titleField = await nodeAddForm(this, contentType);
-  await titleField.fill(title);
-  await submitInPage(this, 'form.node-form [data-drupal-selector="edit-submit"], form.node-form #edit-submit, #edit-submit', 'form.node-form');
+  await fillLocator(this.page, titleField, title, 'Title');
+  const found = await submitInPage(this, 'form.node-form [data-drupal-selector="edit-submit"], form.node-form #edit-submit, #edit-submit', 'form.node-form');
+  if (!found) {
+    throw fail(this, {
+      message: `The "${contentType}" form has no Save button.`,
+      hint: 'Log in as a user who may create this content type first.',
+    });
+  }
   failIfSubmitBlocked(this, `the "${contentType}" form (the type has other required fields: fill the form with "I am adding ..." and the field steps instead)`);
   // The item just saved is "the content item I created" for the steps that
   // view, edit or delete it later in the scenario.
@@ -986,7 +1001,8 @@ Then(/^(I |we )*should see (an empty|a non-?empty) (?:view|listing)$/, async fun
   await assertPresence(
     this.page.locator(selector).first(),
     negated ? ' not' : undefined,
-    `the empty region of a listing ("${selector}")`
+    `the empty region of a listing ("${selector}")`,
+    { world: this, hint: 'Open the listing first; set the "empty view" named selector when the theme prints the empty region in its own markup.' }
   );
 });
 
@@ -1008,25 +1024,24 @@ Then(/^(I |we )*should see (an empty|a non-?empty) (?:view|listing)$/, async fun
  *
  */
 When(/^(I |we )*search for "([^"]*)?"$/, async function (pronounCase, term) {
-  const defaultTime = this.minWaitTime.page || 3000;
   // The keyword field is not unique on the search page: a header search
   // block renders its own collapsed field with the same name alongside the
   // search page's own. The visible one is filled.
   const selector = namedSelector(this, 'search input', 'input[name="keys"]');
   const keys = this.page.locator(selector).locator('visible=true').first();
-  const there = await keys.waitFor({ state: 'visible', timeout: budget(this) + 2000 }).then(() => true).catch(() => false);
+  const there = await ifShown(keys, waitBudget(this, 'step'));
   if (!there) {
     const here = new URL(this.page.url());
     const problem = await explainMissing(this, here.pathname + here.search, 'search page at this path', SITE_HINTS.search);
-    throw problem || friendly({
+    throw problem || fail(this, {
       message: 'The page shows no search keyword field.',
-      cause: `nothing visible matches "${selector}" at ${this.page.url()}`,
+      cause: `nothing visible matches "${selector}"`,
       hint: `Open the search page first (Given I am on the search page). ${SITE_HINTS.search}`,
     });
   }
-  await keys.fill(term);
+  await fillLocator(this.page, keys, term, 'Search');
   await keys.press('Enter');
-  await waitForPageLoad(this.page, defaultTime);
+  await waitForPageLoad(this.page, budget(this));
 });
 
 /**
@@ -1076,13 +1091,13 @@ Then(/^(I |we )*should( not)* see (no )?search results$/, async function (pronou
     }, { list, input });
     return wantNone ? (seen.searched && seen.items.length === 0) : seen.items.length > 0;
   };
-  if (await pollUntil(check, wantNone ? budget(this) : WAIT_TIMEOUT, this.page)) return;
+  if (await pollUntil(check, wantNone ? budget(this) : waitBudget(this, 'page'), this.page)) return;
   if (!seen.searched && !seen.items.length) {
     const here = new URL(this.page.url());
     const problem = await explainMissing(this, here.pathname + here.search, 'search page at this path', SITE_HINTS.search);
     if (problem) throw problem;
   }
-  throw friendly({
+  throw fail(this, {
     message: wantNone ? 'Expected the search to return no results.' : 'Expected the search to return results.',
     cause: seen.items.length
       ? `it lists ${seen.items.length}: ${seen.items.slice(0, 5).map((t) => `"${t}"`).join(', ')}`
@@ -1101,8 +1116,10 @@ Then(/^(I |we )*should( not)* see (no )?search results$/, async function (pronou
  * name and an email address: when those fields are present they are filled
  * from the `anonymous` entry of the users registry
  * (`worldParameters.users.anonymous`, keys `name` and `email`), falling back
- * to "Webship QA" / "qa@example.com". On a site without the Contact module
- * or without a contact form the step says so.
+ * to "Webship QA" / "qa@example.com". A visitor's fields show with the
+ * form, so they are looked for once the subject or message field is there.
+ * On a site without the Contact module or without a contact form the step
+ * says so.
  *
  * Example #1: When I submit the contact form with subject "Question" and message "Hello there"
  * Example #2: And we submit the contact form with subject "Support" and message "Need help"
@@ -1112,30 +1129,36 @@ Then(/^(I |we )*should( not)* see (no )?search results$/, async function (pronou
  *
  */
 When(/^(I |we )*submit the contact form with subject "([^"]*)" and message "([^"]*)"$/, async function (pronounCase, subject, message) {
-  const defaultTime = this.minWaitTime.page || 3000;
   const anonymous = ((this.parameters && this.parameters.users) || {}).anonymous || {};
-  const nameField = this.page.locator('#edit-name');
-  if (await nameField.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await fillField(this.page, 'name', anonymous.name || anonymous.username || 'Webship QA');
-  }
-  const mailField = this.page.locator('#edit-mail');
-  if (await mailField.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await fillField(this.page, 'mail', anonymous.email || 'qa@example.com');
-  }
-  if (!(await this.page.locator('[name="subject[0][value]"], [name="message[0][value]"]').count())) {
+  const messageFields = this.page.locator('[name="subject[0][value]"], [name="message[0][value]"]').first();
+  if (!(await ifShown(messageFields, waitBudget(this, 'step')))) {
     const here = new URL(this.page.url());
     const problem = await explainMissing(this, here.pathname + here.search, 'contact form at this path', SITE_HINTS.contact);
-    throw problem || friendly({
+    throw problem || fail(this, {
       message: 'The page shows no contact form.',
-      cause: `${this.page.url()} has no subject and no message field`,
+      cause: 'it has no subject and no message field',
       hint: 'Open the contact form first (Given I am on the contact page, or the path of the form the site uses).',
     });
+  }
+  // The form is drawn: a visitor's name and email fields are there or not.
+  const form = this.page.locator('form[data-drupal-selector^="contact-message-"]').first();
+  if (await form.locator('#edit-name, [name="name"]').filter({ visible: true }).count()) {
+    await fillField(this.page, 'name', anonymous.name || anonymous.username || 'Webship QA');
+  }
+  if (await form.locator('#edit-mail, [name="mail"]').filter({ visible: true }).count()) {
+    await fillField(this.page, 'mail', anonymous.email || 'qa@example.com');
   }
   await fillField(this.page, 'subject[0][value]', subject);
   await fillField(this.page, 'message[0][value]', message);
   // Through the form's own button: a page may carry other forms with an
   // "#edit-submit" of their own (a search block in the header).
-  await submitInPage(this, 'form[data-drupal-selector^="contact-message-"] [data-drupal-selector="edit-submit"], form[data-drupal-selector^="contact-message-"] [type="submit"]:not([data-drupal-selector="edit-preview"]), #edit-submit', 'form[data-drupal-selector^="contact-message-"]');
+  const found = await submitInPage(this, 'form[data-drupal-selector^="contact-message-"] [data-drupal-selector="edit-submit"], form[data-drupal-selector^="contact-message-"] [type="submit"]:not([data-drupal-selector="edit-preview"]), #edit-submit', 'form[data-drupal-selector^="contact-message-"]');
+  if (!found) {
+    throw fail(this, {
+      message: 'The contact form has no "Send message" button.',
+      hint: 'Open the contact form first (Given I am on the contact page).',
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1162,24 +1185,25 @@ Then(/^(I |we )*should( not)* (?:be on|land on) the (access denied|403|404|page 
   // The page title block is what core renders; some admin themes move the
   // title out of the page (the Navigation top bar) and leave no <h1>, so the
   // document title core's System module sets for the error route counts too.
-  try {
-    await this.page.waitForFunction(
-      ({ expected, negated }) => {
-        const inHeading = [...document.querySelectorAll('h1')].some((h) => (h.textContent || '').includes(expected));
-        const inTitle = (document.title || '').trim().startsWith(expected);
-        return negated ? !(inHeading || inTitle) : (inHeading || inTitle);
-      },
-      { expected: title, negated: Boolean(notCase) },
-      { timeout: WAIT_TIMEOUT }
-    );
-  } catch (error) {
-    throw friendly(
-      notCase
-        ? `Expected not to be on the "${title}" error page`
-        : `Expected the "${title}" error page (an <h1> or the document title starting with "${title}")`,
-      error
-    );
-  }
+  const shown = await pollPage(this.page,
+    ({ expected, negated }) => {
+      const inHeading = [...document.querySelectorAll('h1')].some((h) => (h.textContent || '').includes(expected));
+      const inTitle = (document.title || '').trim().startsWith(expected);
+      return negated ? !(inHeading || inTitle) : (inHeading || inTitle);
+    },
+    { expected: title, negated: Boolean(notCase) },
+    notCase ? budget(this) : waitBudget(this, 'page'));
+  if (shown) return;
+  const facts = await pageFacts(this.page);
+  throw fail(this, {
+    message: notCase
+      ? `Expected not to be on the "${title}" error page.`
+      : `Expected the "${title}" error page (an <h1> or the document title starting with "${title}").`,
+    cause: `the page title reads ${facts.headings.length ? facts.headings.map((text) => `"${text}"`).join(' | ') : 'nothing'} and the document title is "${facts.title}"`,
+    hint: notCase
+      ? 'Log in as a user who may open the page, or open a path that exists.'
+      : 'Open a path the session may not open (403) or one that does not exist (404) first.',
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1210,7 +1234,7 @@ Then(/^(?:the )?(?:page|response) should( not)* be served from the (dynamic page
   const value = headers[header];
   const hit = String(value || '').toUpperCase() === 'HIT';
 
-  if (!(notCase ? !hit : hit)) throw friendly({
+  if (!(notCase ? !hit : hit)) throw fail(this, {
     message: notCase
       ? `Expected the response not to come from the ${cacheName} cache.`
       : `Expected the response to come from the ${cacheName} cache.`,
@@ -1246,7 +1270,7 @@ Then(/^(?:the )?(?:current )?page should( not)* (?:return|respond with) (?:HTTP 
   const status = await sessionStatus(this.page, url);
   const expected = parseInt(expectedStatus, 10);
   const matches = status === expected;
-  if (!(notCase ? !matches : matches)) throw friendly({
+  if (!(notCase ? !matches : matches)) throw fail(this, {
     message: notCase
       ? `Expected ${url} not to return HTTP ${expected} for the current session.`
       : `Expected ${url} to return HTTP ${expected} for the current session.`,
@@ -1279,26 +1303,24 @@ Then(/^(?:the )?(?:current )?page should( not)* (?:return|respond with) (?:HTTP 
  *
  */
 Then(/^(I |we )*should( not)* see the "([^"]*)" operation for the "([^"]*)"(?: (?:entity|content|item|media|file|term|user|row))?$/, async function (pronounCase, notCase, operation, rowText) {
-  await this.page.locator('tr', { hasText: rowText }).first()
-    .waitFor({ state: 'attached', timeout: budget(this) }).catch(() => {});
-  const found = await this.page.evaluate(({ rowText, operation }) => {
+  const read = () => this.page.evaluate(({ rowText, operation }) => {
     const row = [...document.querySelectorAll('tr')].find((tr) => tr.textContent.includes(rowText));
-    if (!row) return { rowMissing: true, link: false };
+    if (!row) return { rowMissing: true, link: false, offered: [] };
     const cell = row.querySelector('[headers*="operations"], .dropbutton-wrapper, td:last-child');
     const scope = cell || row;
-    const link = [...scope.querySelectorAll('a, button')].some((el) => el.textContent.trim() === operation);
-    return { rowMissing: false, link };
+    const offered = [...scope.querySelectorAll('a, button')].map((el) => el.textContent.trim()).filter(Boolean);
+    return { rowMissing: false, link: offered.includes(operation), offered };
   }, { rowText, operation });
-
-  if (notCase) {
-    if (found.rowMissing) return;
-    if (found.link) throw friendly(`The "${rowText}" row unexpectedly offers the "${operation}" operation.`);
-    return;
-  }
-  if (found.rowMissing) {
-    throw friendly(`No listing row containing "${rowText}" was found on the page.`);
-  }
-  if (!found.link) throw friendly(`The "${rowText}" row does not offer the "${operation}" operation.`);
+  await eventually(this, read, (found) => (notCase ? (found.rowMissing || !found.link) : found.link), {
+    timeout: notCase ? budget(this) : waitBudget(this, 'step'),
+    message: notCase
+      ? `The "${rowText}" row offers the "${operation}" operation.`
+      : `The "${rowText}" row does not offer the "${operation}" operation.`,
+    found: (found) => (!found || found.rowMissing
+      ? `no listing row containing "${rowText}"`
+      : `the row offers ${found.offered.length ? found.offered.map((text) => `"${text}"`).join(', ') : 'no operation'}`),
+    hint: 'Open the listing first (Given I am on the content overview page); operations a role may not use are left out of its row.',
+  });
 });
 
 /**
@@ -1317,24 +1339,28 @@ Then(/^(I |we )*should( not)* see the "([^"]*)" operation for the "([^"]*)"(?: (
  *
  */
 When(/^(I |we )*open the "([^"]*)" (?:link|operation) in the "([^"]*)" row$/, async function (pronounCase, linkText, rowText) {
-  await this.page.locator('tr', { hasText: rowText }).first()
-    .waitFor({ state: 'attached', timeout: budget(this) }).catch(() => {});
-  const href = await this.page.evaluate(({ rowText, linkText }) => {
+  const read = () => this.page.evaluate(({ rowText, linkText }) => {
     const rows = [...document.querySelectorAll('tr')].filter((tr) => tr.textContent.includes(rowText));
+    const offered = [];
     for (const tr of rows) {
       const links = [...tr.querySelectorAll('a[href]')];
       let link = links.find((a) => a.textContent.trim() === linkText);
       if (!link && linkText.toLowerCase() === 'edit') {
         link = links.find((a) => /\/edit(\?|$)/.test(a.getAttribute('href')));
       }
-      if (link) return link.getAttribute('href');
+      if (link) return { href: link.getAttribute('href'), rows: rows.length, offered };
+      offered.push(...links.map((a) => a.textContent.trim()).filter(Boolean));
     }
-    return null;
+    return { href: null, rows: rows.length, offered };
   }, { rowText, linkText });
-  if (!href) {
-    throw friendly(`No "${linkText}" link was found in the "${rowText}" row.`);
-  }
-  await navigate(this, href);
+  const found = await eventually(this, read, (state) => Boolean(state.href), {
+    message: `No "${linkText}" link was found in the "${rowText}" row.`,
+    found: (state) => (!state || !state.rows
+      ? `no row containing "${rowText}"`
+      : `the row's links are ${state.offered.length ? state.offered.map((text) => `"${text}"`).join(', ') : 'none'}`),
+    hint: 'Open the listing first (Given I am on the content overview page), and use the link text as the row shows it.',
+  });
+  await navigate(this, found.href);
 });
 
 // ---------------------------------------------------------------------------
@@ -1359,8 +1385,8 @@ Then(/^(?:"([^"]*)" should( not)* be in the breadcrumbs?|(?:the )?breadcrumbs? s
   const notCase = supplied(textA) ? notA : notB;
   const selector = namedSelector(this, 'breadcrumb', BREADCRUMB);
   const breadcrumb = this.page.locator(selector).first();
-  await assertPresence(breadcrumb, undefined, `the breadcrumb ("${selector}")`, { attached: true });
-  await assertContainsText(breadcrumb, text, 'the breadcrumb trail', { negated: Boolean(notCase) });
+  await assertPresence(breadcrumb, undefined, `the breadcrumb ("${selector}")`, { attached: true, world: this });
+  await assertContainsText(breadcrumb, text, 'the breadcrumb trail', { negated: Boolean(notCase), world: this });
 });
 
 /**
@@ -1380,7 +1406,7 @@ Then(/^(?:"([^"]*)" should( not)* be in the breadcrumbs?|(?:the )?breadcrumbs? s
 Then(/^the breadcrumbs?(?: trail)? should( not)* start at the front page$/, async function (notCase) {
   const selector = namedSelector(this, 'breadcrumb', BREADCRUMB);
   const breadcrumb = this.page.locator(selector).first();
-  await assertPresence(breadcrumb, undefined, `the breadcrumb ("${selector}")`, { attached: true });
+  await assertPresence(breadcrumb, undefined, `the breadcrumb ("${selector}")`, { attached: true, world: this });
   const base = new URL(joinUrl(this.launchUrl, '/')).pathname.replace(/\/+$/, '');
   let first = null;
   const check = async () => {
@@ -1393,7 +1419,7 @@ Then(/^the breadcrumbs?(?: trail)? should( not)* start at the front page$/, asyn
     return notCase ? !atFront : atFront;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: notCase ? 'Expected the breadcrumb not to start at the front page.' : 'Expected the breadcrumb to start at the front page.',
     cause: first ? `its first link is "${first.text}", to "${first.path}"` : 'the breadcrumb has no link',
     hint: 'The step reads where the first link of the trail points, not what it says.',
@@ -1420,18 +1446,14 @@ Then(/^the breadcrumbs?(?: trail)? should( not)* start at the front page$/, asyn
 Then(/^the checkbox (labeled|labelled|with the id) "([^"]*)" should be (checked|unchecked)$/, async function (how, handle, state) {
   const want = state === 'checked';
   const byLabel = how !== 'with the id';
-  await this.page.locator(byLabel ? 'label' : 'input[type="checkbox"]').first()
-    .waitFor({ state: 'attached', timeout: budget(this) }).catch(() => {});
-  const actual = byLabel
-    ? await checkboxStateByLabel(this.page, handle)
-    : await checkboxStateByHandle(this.page, handle);
-  if (actual === null) {
-    throw friendly({
-      message: `No checkbox ${byLabel ? 'with the label' : 'with the id, data-drupal-selector or name'} "${handle}" was found.`,
-      hint: byLabel ? 'Pass the visible label text, or use "the checkbox with the id" with its machine handle.' : 'Form API derives the id from the field name: status[value] becomes edit-status-value.',
-    });
-  }
-  if (actual !== want) throw friendly(`The "${handle}" checkbox is ${actual ? 'checked' : 'unchecked'}, expected ${state}.`);
+  const read = () => (byLabel ? checkboxStateByLabel(this.page, handle) : checkboxStateByHandle(this.page, handle));
+  await eventually(this, read, (actual) => actual === want, {
+    message: `Expected the "${handle}" checkbox to be ${state}.`,
+    found: (actual) => (actual === null || actual === undefined
+      ? `no checkbox ${byLabel ? 'with the label' : 'with the id, data-drupal-selector or name'} "${handle}"`
+      : `it is ${actual ? 'checked' : 'unchecked'}`),
+    hint: byLabel ? 'Pass the visible label text, or use "the checkbox with the id" with its machine handle.' : 'Form API derives the id from the field name: status[value] becomes edit-status-value.',
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1456,7 +1478,7 @@ Then(/^(I |we )*should( not)* see an image with the "([^"]*)" (alt|title) text$/
     this.page.locator(selector).first(),
     notCase,
     `an image with ${attribute} text containing "${text}" ("${selector}")`,
-    { attached: true }
+    { attached: true, world: this, hint: 'Open the page that shows the image first; the text is matched as a part of its alt or title attribute.' }
   );
 });
 
@@ -1479,9 +1501,9 @@ Then(/^(I |we )*should( not)* see an image with the "([^"]*)" (alt|title) text$/
  *
  */
 When(/^(I |we )*fill in the rich text editor field "([^"]*)" with(?: the)? "([^"]*)"$/, async function (pronounCase, field, value) {
-  const ok = await setCkeditorData(this.page, field, value, 'set');
+  const ok = await setCkeditorData(this.page, field, value, 'set', waitBudget(this, 'step'));
   if (!ok) {
-    throw friendly({
+    throw fail(this, {
       message: `Could not find a CKEditor 5 editor for the field "${field}".`,
       hint: 'Pass the field label, name, id or selector of a text field whose format uses CKEditor 5.',
     });
@@ -1501,9 +1523,9 @@ When(/^(I |we )*fill in the rich text editor field "([^"]*)" with(?: the)? "([^"
  *
  */
 When(/^(I |we )*append(?: after)? the rich text editor field "([^"]*)" with "([^"]*)"$/, async function (pronounCase, field, value) {
-  const ok = await setCkeditorData(this.page, field, value, 'append');
+  const ok = await setCkeditorData(this.page, field, value, 'append', waitBudget(this, 'step'));
   if (!ok) {
-    throw friendly({
+    throw fail(this, {
       message: `Could not find a CKEditor 5 editor for the field "${field}".`,
       hint: 'Pass the field label, name, id or selector of a text field whose format uses CKEditor 5.',
     });
@@ -1527,21 +1549,21 @@ When(/^(I |we )*append(?: after)? the rich text editor field "([^"]*)" with "([^
  */
 When(/^(I |we )*click on (?:"([^"]*)" command button in the rich text editor field "([^"]*)"|the (save|insert|action|apply) button in (?:the )?"([^"]*)" rich text editor field)$/, async function (pronounCase, command, commandField, actionWord, actionField) {
   if (supplied(command)) {
+    // The button whose label reads the command, else the one that names it
+    // in its aria-label or tooltip.
     const button = this.page.locator('.ck-toolbar button, .ck-balloon-panel button')
       .filter({ has: this.page.locator(`span.ck-button__label:text-is("${command}")`) })
-      .first();
-    const fallback = this.page.locator(`.ck button[aria-label="${command}"], .ck button[data-cke-tooltip-text="${command}"]`).first();
-    const target = (await button.count()) ? button : fallback;
-    if (!(await target.count())) {
-      throw friendly(`No "${command}" command button was found in the rich text editor toolbar.`);
-    }
-    await robustClick(target);
+      .or(this.page.locator(`.ck button[aria-label="${command}"], .ck button[data-cke-tooltip-text="${command}"]`));
+    await clickLocator(this.page, button, `${command}" command button of the rich text editor field "${commandField}`, {
+      world: this,
+      hint: `use the label of a button of the field's toolbar, as its tooltip shows it; check it first with: Then the rich text editor toolbar should have the "${command}" button`,
+    });
   } else {
-    const button = this.page.locator('button.ck-button-save, button.ck-button-action, .ck-balloon-panel button[type="submit"]').first();
-    if (!(await button.count())) {
-      throw friendly(`No ${actionWord} button was found for the "${actionField}" rich text editor field.`);
-    }
-    await robustClick(button);
+    const button = this.page.locator('button.ck-button-save, button.ck-button-action, .ck-balloon-panel button[type="submit"]');
+    await clickLocator(this.page, button, `${actionWord}" button of the "${actionField}" rich text editor field`, {
+      world: this,
+      hint: 'open a balloon of the editor first, for example: When I click on "Link" command button in the rich text editor field "Body"',
+    });
   }
   await waitForPageLoad(this.page, budget(this));
 });
@@ -1555,8 +1577,8 @@ When(/^(I |we )*click on (?:"([^"]*)" command button in the rich text editor fie
  * media library widget, by the field's machine name. Core renders the open
  * button with the id `edit-<field>-open-button` (with a random suffix once
  * the form has been rebuilt by AJAX), so the visible button whose id contains
- * that fragment is the one clicked. Re-tries the click once when a previous
- * dialog's close animation tore the new one down.
+ * that fragment is the one clicked, once the dialog of a previous step has
+ * closed (its close animation would tear the new one down).
  *
  * Example #1: When I open the "field_media" media library
  * Example #2: And I open the "field_image" media library
@@ -1570,19 +1592,21 @@ When(/^(I |we )*open the "([^"]*)" media library$/, async function (pronounCase,
   const button = this.page
     .locator(`input[id*="${fragment}-open-button"]:visible, button[id*="${fragment}-open-button"]:visible`)
     .first();
-  await waitForState(button, 'visible', `Expected the media library open button for the "${field}" field`);
+  await waitForState(button, 'visible', `Expected the media library open button for the "${field}" field.`, {
+    world: this,
+    hint: 'Open the form of a content type whose field uses the media library widget first (Given I am adding an "article"), and pass the machine name of the field.',
+  });
   const dialog = this.page.locator('.ui-dialog .media-library-view, .media-library-widget-modal, .ui-dialog .media-library-wrapper').first();
-  const open = async () => {
-    await robustClick(button);
-    await waitForPageLoad(this.page, budget(this));
-  };
-  await open();
-  try {
-    await dialog.waitFor({ state: 'visible', timeout: 10000 });
-  } catch {
-    await open();
-    await waitForState(dialog, 'visible', `Expected the media library dialog for the "${field}" field to open`);
-  }
+  await waitForState(dialog, 'hidden', 'The media library dialog of a previous step did not close.', {
+    world: this,
+    hint: 'Insert the selected media or close the dialog first: When I insert the selected media',
+  });
+  await clickLocator(this.page, button, `Add media" of the "${field}" field`, { world: this });
+  await waitForPageLoad(this.page, budget(this));
+  await waitForState(dialog, 'visible', `Expected the media library dialog for the "${field}" field to open.`, {
+    world: this,
+    hint: 'The dialog opens through AJAX: check the site log (/admin/reports/dblog) for an error of the media library.',
+  });
 });
 
 /**
@@ -1599,10 +1623,11 @@ When(/^(I |we )*open the "([^"]*)" media library$/, async function (pronounCase,
  */
 When(/^(I |we )*select the media(?: item)? "([^"]*)"$/, async function (pronounCase, name) {
   const checkbox = this.page.getByLabel(`Select ${name}`, { exact: true }).first();
-  await waitForState(checkbox, 'attached', `Expected a media library item labelled "Select ${name}"`);
-  if (!(await checkbox.isChecked().catch(() => false))) {
-    await robustClick(checkbox);
-  }
+  await waitForState(checkbox, 'attached', `Expected a media library item labelled "Select ${name}".`, {
+    world: this,
+    hint: 'Open the media library first (When I open the "field_media" media library), and use the media item\'s name.',
+  });
+  await setChecked(checkbox, true, { timeout: waitBudget(this, 'lookup') });
   await waitForPageLoad(this.page, budget(this));
 });
 
@@ -1623,10 +1648,15 @@ When(/^(I |we )*(?:insert the selected media|submit (?:the )?media library dialo
   const button = this.page
     .locator('.ui-dialog-buttonpane button:has-text("Insert selected"), .ui-dialog button.media-library-select, .media-library-select[value="dialog-submit"]')
     .first();
-  await waitForState(button, 'visible', 'Expected the media library dialog\'s "Insert selected" button');
-  await robustClick(button);
-  await this.page.locator('.ui-dialog .media-library-view').first()
-    .waitFor({ state: 'hidden', timeout: WAIT_TIMEOUT }).catch(() => {});
+  await waitForState(button, 'visible', 'Expected the media library dialog\'s "Insert selected" button.', {
+    world: this,
+    hint: 'Open the media library and select an item first: When I select the media "Sample image"',
+  });
+  await clickLocator(this.page, button, 'Insert selected', { world: this });
+  await waitForState(this.page.locator('.ui-dialog .media-library-view').first(), 'hidden', 'The media library dialog did not close after "Insert selected".', {
+    world: this,
+    hint: 'Select at least one item the field accepts first; the dialog says what it refused.',
+  });
   await waitForPageLoad(this.page, budget(this));
 });
 
@@ -1683,7 +1713,7 @@ Then(/^(?:the )?content(?: item)? should( not)* be (published|unpublished)$/, as
     } else {
       const nid = await currentNodeId(this.page);
       if (!nid) {
-        throw friendly({
+        throw fail(this, {
           message: 'Could not determine which content item is being viewed.',
           hint: 'Open a content item\'s page (a /node/<nid> URL or its alias) first.',
         });
@@ -1697,7 +1727,7 @@ Then(/^(?:the )?content(?: item)? should( not)* be (published|unpublished)$/, as
     return seen.unpublished === expectUnpublished;
   };
   if (await pollUntil(check, budget(this), this.page)) return;
-  throw friendly({
+  throw fail(this, {
     message: `Expected the content item to be ${expectUnpublished ? 'unpublished' : 'published'}.`,
     cause: seen.by,
     hint: 'Set the "unpublished content" named selector when the theme marks an unpublished item in its own way.',
@@ -1719,14 +1749,17 @@ Then(/^(?:the )?content(?: item)? should( not)* be (published|unpublished)$/, as
 When(/^(I |we )*delete the (?:content item|node) (?:I am|we are) viewing$/, async function (pronounCase) {
   const nid = await currentNodeId(this.page);
   if (!nid) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not determine which content item is being viewed.',
       hint: 'Open a content item\'s page (a /node/<nid> URL or its alias) first; the id is read from drupalSettings, the body class, the shortlink or a node link.',
     });
   }
   await navigate(this, `/node/${nid}/delete`);
   const confirm = this.page.locator('form.node-confirm-form #edit-submit, form.confirmation #edit-submit, ' + VISIBLE_SUBMIT).first();
-  await waitForState(confirm, 'visible', `Expected the delete confirmation form on /node/${nid}/delete`);
+  await waitForState(confirm, 'visible', `Expected the delete confirmation form on /node/${nid}/delete.`, {
+    world: this,
+    hint: 'Log in as a user who may delete this content item first.',
+  });
   await submitInPage(this, 'form.node-confirm-form #edit-submit, form.confirmation #edit-submit, #edit-submit', 'form.node-confirm-form, form.confirmation');
 });
 
@@ -1751,7 +1784,7 @@ When(/^(I |we )*(?:flush|clear) all caches$/, async function (pronounCase) {
   await navigate(this, '/admin/config/development/performance');
   const found = await submitInPage(this, '[data-drupal-selector="edit-clear"], #edit-clear', 'form.system-performance-settings');
   if (!found) {
-    throw friendly({
+    throw fail(this, {
       message: 'Could not find "Clear all caches" on the Performance page.',
       hint: 'Log in as a user who may administer site configuration first.',
     });
@@ -1759,12 +1792,12 @@ When(/^(I |we )*(?:flush|clear) all caches$/, async function (pronounCase) {
 });
 
 /**
- * Submit a form by the id of its submit button, dispatching the click inside
- * the page. Core suffixes a repeated id (`edit-submit--2`), a search block in
- * the header has an `edit-submit` of its own, and some administration themes
- * clone the primary button into a sticky bar that covers the original. So
- * every element whose id, `data-drupal-selector` or `name` matches is a
- * candidate, and the visible one in the main region of the page is clicked.
+ * Submit a form by the id of its submit button. Core suffixes a repeated id
+ * (`edit-submit--2`), a search block in the header has an `edit-submit` of
+ * its own, and some administration themes clone the primary button into a
+ * sticky bar that covers the original. So every element whose id,
+ * `data-drupal-selector` or `name` matches is a candidate, and the visible
+ * one in the main region of the page is clicked, as a person does.
  * Waits for the navigation the submit causes; when the browser refuses the
  * submit because a required field is empty, the step returns at once.
  *
@@ -1779,9 +1812,16 @@ When(/^(I |we )*submit (?:the form )?by (?:the )?id "([^"]*)"$/, async function 
   // In this order: the exact id, the id core suffixed, the selector Form API
   // states, the name. The first with a visible match is the one submitted.
   const selector = `#${id}, [id^="${id}--"], [data-drupal-selector="${id}"], [name="${id}"]`;
-  await this.page.locator(selector).first().waitFor({ state: 'attached', timeout: budget(this) }).catch(() => {});
+  await waitForState(this.page.locator(selector).first(), 'attached', `No submit control with the id "${id}" was found on the page.`, {
+    world: this,
+    timeout: waitBudget(this, 'step'),
+    hint: 'Pass the id of the button as the form renders it (edit-submit, edit-preview, edit-delete), or its data-drupal-selector or name.',
+  });
   const found = await submitInPage(this, selector);
   if (!found) {
-    throw friendly(`No submit control with the id "${id}" was found on the page.`);
+    throw fail(this, {
+      message: `No submit control with the id "${id}" was found on the page.`,
+      hint: 'Pass the id of the button as the form renders it (edit-submit, edit-preview, edit-delete), or its data-drupal-selector or name.',
+    });
   }
 });

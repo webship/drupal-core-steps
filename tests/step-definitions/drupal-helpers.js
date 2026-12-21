@@ -22,18 +22,39 @@
 //      something else.
 //
 // Everything here builds on webship-js's own helpers (`gotoUrl`, `smartSettle`,
-// `friendly`) so the steps behave like the core webship-js steps.
+// `waitBudget`, `eventually`, `clickLocator`, `fillLocator`, `failure`) so the
+// steps wait, click, fill and fail like the core webship-js steps. Every wait
+// length comes from the configuration, never from a literal:
+//
+//   - `waitBudget(world, 'lookup' | 'step' | 'page')`: an element about to be
+//     acted on, what a step waits to see, a page to load
+//     (`worldParameters.timeouts`, `WEBSHIP_WAIT_LOOKUP` / `_STEP` / `_PAGE`);
+//   - `budget(world)`: how long a page gets to settle after a navigation
+//     (`worldParameters.minWaitTime.page`);
+//   - `worldParameters.loginWait` and `formWait`: the delays a protected form
+//     requires, the only wall-clock waits (`waitOut`).
 
 const {
   gotoUrl,
   waitForPageLoad,
   smartSettle,
-  friendly,
+  failure,
+  humanize,
+  isTimeout,
+  waitBudget,
+  eventually,
+  waitOut,
+  clickLocator,
+  fillLocator,
+  pollPage,
+  resolveUser,
 } = require('webship-js/tests/step-definitions/webship');
 
-// Kept below webship-js's 45s step timeout so a locator that never settles
-// fails through the authored message, not as "function timed out".
-const WAIT_TIMEOUT = 30000;
+// The default length of a page wait: `waitBudget(world, 'page')` without a
+// World (30 seconds, `WEBSHIP_WAIT_PAGE`), kept below webship-js's step
+// timeout. Kept for the packs that import it; the steps of this pack ask
+// `waitBudget` with their World.
+const WAIT_TIMEOUT = waitBudget(undefined, 'page');
 
 // `#edit-submit` is not unique on a Drupal page: a search block, an exposed
 // Views filter or a second form rendered from the anonymous page cache can each
@@ -62,13 +83,53 @@ function supplied(value) {
 }
 
 /**
- * The per-page wait budget configured in `worldParameters.minWaitTime.page`.
+ * How long a page gets to settle after a navigation or an action:
+ * `worldParameters.minWaitTime.page`, else the lookup length of
+ * `waitBudget`.
  *
  * @param {object} world
  * @returns {number}
  */
 function budget(world) {
-  return (world && world.minWaitTime && world.minWaitTime.page) || 3000;
+  return (world && world.minWaitTime && Number(world.minWaitTime.page) > 0)
+    ? Number(world.minWaitTime.page)
+    : waitBudget(world, 'lookup');
+}
+
+/**
+ * The page behind a World, a Page or a Locator, for a failure's `Page:` line.
+ *
+ * @param {object} scope
+ * @returns {import('playwright').Page|null}
+ */
+function pageOf(scope) {
+  if (!scope) return null;
+  if (typeof scope.page === 'function') return scope.page();
+  if (scope.page && typeof scope.page.url === 'function') return scope.page;
+  if (typeof scope.url === 'function') return scope;
+  return null;
+}
+
+/**
+ * A tester-facing failure of this pack, through webship-js's `failure()`:
+ * what was expected, what the page shows instead (`Found:`), the page
+ * (`Page:`) and what to do next (`Hint:`), with no call log and no stack.
+ *
+ * Takes the same input as webship-js's `friendly()`: a message with an
+ * optional cause, or `{ message, cause, hint }`. A cause that is an error is
+ * put in plain words (`humanize`).
+ *
+ * @param {object} scope - The World, the Page or a Locator of the page.
+ * @param {string|{message: string, cause?: (string|Error), hint?: string}} input
+ * @param {string|Error} [cause]
+ * @returns {Error}
+ */
+function fail(scope, input, cause) {
+  const o = typeof input === 'string' ? { message: input, cause } : (input || {});
+  const why = o.cause === undefined || o.cause === null || o.cause === ''
+    ? undefined
+    : (typeof o.cause === 'string' ? o.cause : humanize(o.cause));
+  return failure(pageOf(scope), o.message, { found: why, hint: o.hint });
 }
 
 /**
@@ -94,24 +155,36 @@ function joinUrl(launchUrl, url) {
  */
 async function navigate(world, url) {
   await gotoUrl(world.page, joinUrl(world.launchUrl, url));
-  await world.page.waitForSelector('body', { state: 'attached', timeout: WAIT_TIMEOUT });
+  await world.page.waitForSelector('body', { state: 'attached', timeout: waitBudget(world, 'page') });
   await waitForPageLoad(world.page, budget(world));
 }
 
+// What to do when an element did not reach the state a step waited for.
+const STATE_HINTS = {
+  attached: 'it is there once the step that opens it has run; a theme that prints other markup needs a named selector in worldParameters.selectors.css.',
+  visible: 'it shows once the step that opens it has run; a theme that prints other markup needs a named selector in worldParameters.selectors.css.',
+  detached: 'it goes once the step that removes it has run.',
+  hidden: 'it hides once the step that closes it has run.',
+};
+
 /**
  * Wait for a locator to reach a state, reporting the authored message (plus a
- * humanized cause) instead of a raw Playwright timeout.
+ * humanized cause, the page and a hint) instead of a raw Playwright timeout.
+ * The length is the page length of the configuration
+ * (`waitBudget(world, 'page')`).
  *
  * @param {import('playwright').Locator} locator
  * @param {'attached'|'detached'|'visible'|'hidden'} state
  * @param {string} message
+ * @param {object|{world?: object, hint?: string, timeout?: number}} [options] - The World, or options.
  * @returns {Promise<void>}
  */
-async function waitForState(locator, state, message) {
+async function waitForState(locator, state, message, options) {
+  const o = options && (options.page || options.parameters) ? { world: options } : (options || {});
   try {
-    await locator.waitFor({ state, timeout: WAIT_TIMEOUT });
+    await locator.waitFor({ state, timeout: o.timeout || waitBudget(o.world, 'page') });
   } catch (error) {
-    throw friendly(message, error);
+    throw fail(locator, { message, cause: error, hint: o.hint || STATE_HINTS[state] });
   }
 }
 
@@ -137,7 +210,8 @@ async function assertPresence(locator, negated, label, options = {}) {
   await waitForState(
     locator,
     negated ? absent : present,
-    negated ? `Expected ${label} to be absent` : `Expected ${label} to be present`
+    negated ? `Expected ${label} to be absent.` : `Expected ${label} to be present.`,
+    { world: options.world, hint: options.hint }
   );
 }
 
@@ -155,7 +229,7 @@ async function assertPresence(locator, negated, label, options = {}) {
  * @param {import('playwright').Locator} locator
  * @param {string|null|undefined} expectedText
  * @param {string} label
- * @param {{negated?: boolean, timeout?: number}} [options]
+ * @param {{negated?: boolean, timeout?: number, world?: object}} [options]
  * @returns {Promise<void>}
  */
 async function assertContainsText(locator, expectedText, label, options = {}) {
@@ -168,10 +242,12 @@ async function assertContainsText(locator, expectedText, label, options = {}) {
   );
   const withText = locator.filter({ hasText: pattern });
   try {
-    await withText.waitFor({ state: negated ? 'detached' : 'attached', timeout: options.timeout || WAIT_TIMEOUT });
+    await withText.waitFor({ state: negated ? 'detached' : 'attached', timeout: options.timeout || waitBudget(options.world, 'page') });
   } catch (error) {
-    const text = ((await locator.textContent({ timeout: 1000 }).catch(() => '')) || '').replace(/\s+/g, ' ').trim();
-    throw friendly({
+    if (!isTimeout(error)) throw fail(locator, { message: `Could not read ${label}.`, cause: error, hint: 'the page changed or closed while it was read; wait for the page first.' });
+    // Only for the message: what the element reads now, if it is there.
+    const text = ((await locator.textContent({ timeout: waitBudget(options.world, 'lookup') }).catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+    throw fail(locator, {
       message: negated
         ? `Expected ${label} not to contain "${expectedText}".`
         : `Expected ${label} to contain "${expectedText}".`,
@@ -203,20 +279,34 @@ function namedSelector(world, name, fallback) {
 }
 
 /**
- * Poll a check until it returns a truthy value or the time is up.
+ * Read a check again until it returns a truthy value or the time is up,
+ * through webship-js's `eventually` (no sleep, no deadline loop of its own).
+ * Unlike `eventually` it does not fail on a miss: it returns the last value,
+ * and the step reports what it saw. An error the check throws is thrown.
  *
  * @param {function(): Promise<*>} check
- * @param {number} timeout - Milliseconds.
+ * @param {number} timeout - Milliseconds, from the configuration.
  * @param {import('playwright').Page} page
  * @returns {Promise<*>} The last value the check returned.
  */
 async function pollUntil(check, timeout, page) {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    const value = await check();
-    if (value || Date.now() >= deadline) return value;
-    await page.waitForTimeout(200);
+  let last;
+  let thrown = null;
+  const read = async () => {
+    try {
+      last = await check();
+    } catch (error) {
+      thrown = error;
+    }
+    return last;
+  };
+  try {
+    await eventually({ page }, read, (value) => thrown !== null || Boolean(value), { timeout });
+  } catch (error) {
+    // A miss: the step reports the last value it read.
   }
+  if (thrown) throw thrown;
+  return last;
 }
 
 /**
@@ -357,14 +447,16 @@ async function assertMessage(world, type, negated, expectedText) {
       : seen.typed.length > 0;
     return negated ? !shown : shown;
   };
-  if (await pollUntil(check, negated ? budget(world) : WAIT_TIMEOUT, world.page)) return;
+  // A message that should be there gets the page length; one that should not
+  // is judged once the page has settled.
+  if (await pollUntil(check, negated ? budget(world) : waitBudget(world, 'page'), world.page)) return;
   const kind = type === 'error' ? 'an error message' : `a ${type} message`;
   const shown = seen.typed.length
     ? `the ${type} message${seen.typed.length > 1 ? 's read' : ' reads'}: ${seen.typed.map((text) => `"${text.slice(0, 200)}"`).join(' | ')}`
     : (seen.untyped.length
       ? `the messages region reads "${seen.untyped.join(' | ').slice(0, 300)}" and nothing in it tells a ${type} message apart`
       : `the page shows no ${type} message${seen.others.length ? ` (it shows: ${seen.others.join(', ')})` : ''}`);
-  throw friendly({
+  throw fail(world, {
     message: negated
       ? `Expected ${hasText ? `no ${type} message containing "${wanted}"` : `no ${type} message`}.`
       : `Expected ${kind}${hasText ? ` containing "${wanted}"` : ''}.`,
@@ -394,32 +486,11 @@ async function firstErrorText(world) {
 // Users registry
 // ---------------------------------------------------------------------------
 
-/**
- * Look up a user by its handle in `worldParameters.users`.
- *
- * The registry maps a handle a feature file can read ("admin", "editor",
- * "content editor") to the real account: `{ username, password }`, plus any
- * extra keys a pack wants (an `email`, for example). A handle with no
- * `username` falls back to the handle itself as the account name.
- *
- * @param {object} world - The cucumber World.
- * @param {string} handle
- * @returns {{username: string, password: string, [key: string]: *}}
- */
-function resolveUser(world, handle) {
-  const users = (world.parameters && world.parameters.users) || {};
-  if (!(handle in users)) {
-    throw friendly({
-      message: `User "${handle}" is not configured.`,
-      hint: `Add it to worldParameters.users in cucumber.js. Known users: ${Object.keys(users).join(', ') || '(none)'}.`,
-    });
-  }
-  const entry = users[handle] || {};
-  return Object.assign({}, entry, {
-    username: entry.username || handle,
-    password: entry.password,
-  });
-}
+// `resolveUser(world, handle)` is webship-js's own (re-exported below): the
+// account a handle of `worldParameters.users` names, `{ handle, username,
+// password, ...the entry's other keys }`. `WEBSHIP_USER_<HANDLE>_USERNAME`
+// and `_PASSWORD` win over the entry; an unknown handle fails with the
+// handles there are and a near match, never with a password.
 
 // ---------------------------------------------------------------------------
 // Form submission
@@ -427,18 +498,22 @@ function resolveUser(world, handle) {
 
 /**
  * Runs inside the page (it is passed to `page.evaluate`, so it uses nothing
- * from this module): find the submit control a selector list means, then
- * report the fields that block its form, or click it.
+ * from this module) and changes nothing there: find the submit control a
+ * selector list means, and the fields that block its form.
  *
  * `#edit-submit` is not unique on a Drupal page, so the control is chosen
  * with care. The selector list is read in the order it is written, most
  * specific first: the first selector with a visible match wins, and among
  * its matches one inside the main region wins over one in the header or a
  * sidebar (a search block there has an `#edit-submit` of its own). Only when
- * nothing is visible is a hidden match taken.
+ * nothing is visible is a hidden match taken, which the click then reports
+ * as hidden.
  *
- * @param {{selector: string, formSelector: (string|undefined), mode: ('check'|'click')}} input
- * @returns {{found: boolean, blocked: Array<{label: string, name: string, message: string}>}}
+ * The control is returned as the selector it matched and its position among
+ * that selector's matches, for Playwright to click.
+ *
+ * @param {{selector: string}} input
+ * @returns {{found: boolean, part: (string|null), index: number, name: string, blocked: Array<{label: string, name: string, message: string}>}}
  */
 function submitControlInPage(input) {
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -471,10 +546,13 @@ function submitControlInPage(input) {
     try { return [...document.querySelectorAll(part)]; } catch (e) { return []; }
   };
   let button = null;
+  let chosen = { part: null, index: -1 };
   for (const part of parts) {
-    const shown = matches(part).filter(visible);
+    const all = matches(part);
+    const shown = all.filter(visible);
     if (shown.length) {
       button = shown.find(inMain) || shown[0];
+      chosen = { part, index: all.indexOf(button) };
       break;
     }
   }
@@ -483,17 +561,13 @@ function submitControlInPage(input) {
       const all = matches(part);
       if (all.length) {
         button = all[0];
+        chosen = { part, index: 0 };
         break;
       }
     }
   }
-  let form = (button && button.form) || null;
-  if (!button && input.formSelector) {
-    try { form = document.querySelector(input.formSelector); } catch (e) { form = null; }
-  }
-  if (!button && !form && input.mode === 'click') form = document.forms[0] || null;
-
   let blocked = [];
+  const form = (button && button.form) || null;
   if (button && form && !form.noValidate && !button.formNoValidate) {
     blocked = [...form.elements]
       .filter((el) => el.willValidate && !el.checkValidity())
@@ -506,11 +580,8 @@ function submitControlInPage(input) {
         };
       });
   }
-  if (input.mode === 'click') {
-    if (button) button.click();
-    else if (form) form.submit();
-  }
-  return { found: Boolean(button || form), blocked };
+  const name = button ? norm(button.value || button.textContent || button.getAttribute('aria-label') || button.id) : '';
+  return { found: Boolean(button), part: chosen.part, index: chosen.index, name, blocked };
 }
 
 /**
@@ -522,24 +593,24 @@ function submitControlInPage(input) {
  *
  * @param {import('playwright').Page} page
  * @param {string} selector - CSS selector(s) for the submit control.
- * @param {string} [formSelector] - The form, when no button matches.
  * @returns {Promise<Array<{label: string, name: string, message: string}>>}
  */
-async function blockingFields(page, selector, formSelector) {
-  const state = await page.evaluate(submitControlInPage, { selector, formSelector, mode: 'check' }).catch(() => null);
+async function blockingFields(page, selector) {
+  const state = await page.evaluate(submitControlInPage, { selector }).catch(() => null);
   return state ? state.blocked : [];
 }
 
 /**
- * Submit a form by dispatching the submit button's click inside the page, and
- * wait for the navigation it causes before settling.
+ * Submit a form through its submit button, the way a person does: a
+ * Playwright click (visible, enabled, not covered), then the navigation it
+ * causes, then the page settles.
  *
- * A Playwright pointer click waits for the button to be actionable, and a
- * fixed-position overlay (a chat widget, a sticky action bar, a cookie banner)
- * covering an otherwise correct button turns that into a 30s timeout. The
- * in-page dispatch runs the button's own handlers regardless of what is drawn
- * on top of it. The click and the navigation wait start together in a
- * `Promise.all` so a fast redirect cannot complete before the wait is armed.
+ * `selector` may list several candidates, most specific first: the first
+ * selector with a visible match is used, and a match in the main region is
+ * preferred to one in the header or a sidebar (see `submitControlInPage`).
+ * The click goes through webship-js's `clickLocator`: when something covers
+ * the button (a sticky bar, a chat widget, a cookie banner), the step says
+ * what is on top of it instead of clicking underneath it.
  *
  * When the browser will refuse the submit (a required field is empty), no
  * navigation can follow: the button is still clicked, so the browser shows
@@ -547,34 +618,33 @@ async function blockingFields(page, selector, formSelector) {
  * on `world._drupalSubmitBlocked` (an empty list after a submit that went
  * through) for the step to report or to assert on.
  *
- * `selector` may list several candidates, most specific first: the first
- * selector with a visible match is used, and a match in the main region is
- * preferred to one in the header or a sidebar. When nothing is visible the
- * first match is clicked, and with no match at all the form is submitted
- * natively.
- *
  * @param {object} world - The cucumber World.
  * @param {string} selector - CSS selector(s) for the submit control.
- * @param {string} [formSelector] - Form to fall back to when no button matches.
- * @returns {Promise<boolean>} Whether a button or form was found.
+ * @param {string} [formSelector] - The form, named in the failure when no button matches.
+ * @returns {Promise<boolean>} Whether a submit button was found (and clicked).
  */
 async function submitInPage(world, selector, formSelector) {
   const page = world.page;
-  let found = false;
-  const click = () => page.evaluate(submitControlInPage, { selector, formSelector, mode: 'click' })
-    .then((state) => { found = Boolean(state && state.found); });
-  const blocked = await blockingFields(page, selector, formSelector);
-  world._drupalSubmitBlocked = blocked;
-  if (blocked.length) {
-    await click();
-    return found;
+  const pick = await page.evaluate(submitControlInPage, { selector }).catch(() => null);
+  world._drupalSubmitBlocked = (pick && pick.blocked) || [];
+  if (!pick || !pick.found) return false;
+  const button = page.locator(pick.part).nth(pick.index);
+  const name = pick.name || (formSelector ? `the submit button of ${formSelector}` : 'the submit button');
+  if (world._drupalSubmitBlocked.length) {
+    await clickLocator(page, button, name, { world });
+    return true;
   }
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: WAIT_TIMEOUT }).catch(() => {}),
-    click(),
-  ]);
+  // Armed before the click, so a fast redirect is not missed. A submit
+  // handled by AJAX does not navigate: the wait then ends at its length
+  // and the page settles all the same.
+  const navigated = page.waitForEvent('framenavigated', {
+    predicate: (frame) => frame === page.mainFrame(),
+    timeout: waitBudget(world, 'page'),
+  }).then(() => true, () => false);
+  await clickLocator(page, button, name, { world });
+  if (await navigated) await page.waitForLoadState('domcontentloaded', { timeout: waitBudget(world, 'page') });
   await smartSettle(page, budget(world));
-  return found;
+  return true;
 }
 
 /**
@@ -588,7 +658,7 @@ async function submitInPage(world, selector, formSelector) {
 function failIfSubmitBlocked(world, what) {
   const blocked = world._drupalSubmitBlocked || [];
   if (!blocked.length) return;
-  throw friendly({
+  throw fail(world, {
     message: `The browser refused to submit ${what}.`,
     cause: blocked.map((field) => `"${field.label}": ${field.message}`).join(' | '),
     hint: 'Fill the fields named above first. A scenario that expects the refusal uses "I try to save the content" and then "the \\"...\\" field should block submission as required".',
@@ -597,7 +667,9 @@ function failIfSubmitBlocked(world, what) {
 
 /**
  * Log in through core's login form (`/user/login`, `#edit-name`,
- * `#edit-pass`, `#edit-submit`) with the robust in-page submit.
+ * `#edit-pass`, `#edit-submit`): fill both fields, wait out the form's time
+ * limit when the site has one (`worldParameters.loginWait`), press "Log in",
+ * then prove the session is open from what the page shows.
  *
  * @param {object} world - The cucumber World.
  * @param {string} username
@@ -613,41 +685,49 @@ async function loginWithForm(world, username, password) {
   await waitForState(
     page.locator('#edit-name').first(),
     'visible',
-    'Expected the login form\'s username field ("#edit-name") on /user/login'
+    'Expected the login form\'s username field ("#edit-name") on /user/login.',
+    { world, hint: 'Open the login page (Given I am on the login page); a site that moved its login form needs its own path.' }
   );
-  await page.locator('#edit-name').first().fill(username);
-  await page.locator('#edit-pass').first().fill(password);
+  await fillLocator(page, page.locator('#edit-name').first(), username, 'Username');
+  await fillLocator(page, page.locator('#edit-pass').first(), password, 'Password');
   // A site that protects the login form with Honeypot refuses a form sent
   // within its time limit (2 seconds by default): `worldParameters.loginWait`
-  // (milliseconds) holds the submit back for that long.
+  // (milliseconds) holds the submit back for that long. The one wall-clock
+  // wait of a login, which the site itself requires (rule 1.8).
   const loginWait = Number(world.parameters && world.parameters.loginWait) || 0;
-  if (loginWait > 0) await page.waitForTimeout(loginWait);
-  await submitInPage(world, `${LOGIN_FORM.split(', ').map((form) => `${form} [data-drupal-selector="edit-submit"]`).join(', ')}, #user-login-form #edit-submit, #edit-submit`, LOGIN_FORM);
-  if (await waitForAuthenticated(world, 2000)) return;
+  if (loginWait > 0) await waitOut(world, loginWait, 'the time limit of the login form (worldParameters.loginWait)');
+  const found = await submitInPage(world, `${LOGIN_FORM.split(', ').map((form) => `${form} [data-drupal-selector="edit-submit"]`).join(', ')}, #user-login-form #edit-submit, #edit-submit`, LOGIN_FORM);
+  if (!found) {
+    throw fail(world, {
+      message: 'The login form has no "Log in" button.',
+      hint: 'Open the login page (Given I am on the login page) and check that it shows core\'s login form.',
+    });
+  }
+  if (await waitForAuthenticated(world, waitBudget(world, 'lookup'))) return;
   // Report a refused login as what it is, instead of leaving the next step
   // to fail on a page that is still the login form.
   const form = page.locator(LOGIN_FORM).first();
-  if (await form.isVisible().catch(() => false)) {
+  if (await form.isVisible()) {
     const text = (await firstErrorText(world)) || 'the login form is still shown';
     // Honeypot's refusal: "There was a problem with your form submission.
     // Please wait 6 seconds and try again." Its time limit grows after each
     // refused form from the same address, so the wait must come before the
     // first login of the run.
     if (/problem with your form submission|please wait \d+ seconds? and try again/i.test(text)) {
-      throw friendly({
+      throw fail(world, {
         message: `Logging in as "${username}" was refused by the form's time limit (the login waited ${loginWait} ms before it was sent).`,
         cause: text,
         hint: 'The login form is protected by a time limit (the Honeypot module). Set DRUPAL_LOGIN_WAIT (worldParameters.loginWait, in milliseconds) above that limit: 3000 on a Webship site. Honeypot lengthens its limit after each refused form from the same address, so wait for it to cool down (or clear its flood table) before the next run.',
       });
     }
-    throw friendly({
+    throw fail(world, {
       message: `Logging in as "${username}" was refused.`,
       cause: text,
       hint: 'Accounts are part of the site\'s build: check that this one exists on the site under test and that worldParameters.users in cucumber.js names it with its current password.',
     });
   }
-  if (await waitForAuthenticated(world, budget(world))) return;
-  throw friendly({
+  if (await waitForAuthenticated(world, waitBudget(world, 'page'))) return;
+  throw fail(world, {
     message: `Expected an authenticated session after logging in as "${username}".`,
     cause: 'The page shows no sign of a session (the "user-logged-in" body class, drupalSettings.user.uid, a logout link) and /user/login still serves the form.',
     hint: 'Accounts are part of the site\'s build: check that this one exists on the site under test and that worldParameters.users in cucumber.js names it with its current password.',
@@ -696,23 +776,23 @@ async function isAuthenticated(world) {
 
 /**
  * Wait until the session is authenticated (or, with `expected` false, until
- * it is anonymous), polling `isAuthenticated` every 250 ms.
+ * it is anonymous), reading `isAuthenticated` again through `eventually`.
  *
  * @param {object} world - The cucumber World.
- * @param {number} timeout - Milliseconds to keep trying.
+ * @param {number} timeout - Milliseconds to keep trying, from the configuration.
  * @param {boolean} [expected=true]
  * @returns {Promise<boolean>} Whether the expected state was reached in time.
  */
 async function waitForAuthenticated(world, timeout, expected = true) {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    if ((await isAuthenticated(world)) === expected) return true;
-    if (Date.now() >= deadline) return false;
-    await world.page.waitForTimeout(250);
-  }
+  return Boolean(await pollUntil(async () => (await isAuthenticated(world)) === expected, timeout, world.page));
 }
 
 /**
+ * @deprecated since 2.3.3: this pack clicks through webship-js's
+ * `clickLocator` (and checks through `setChecked`), which says why a click
+ * cannot happen instead of clicking underneath what covers the element. Kept
+ * unchanged for the packs that still import it; it goes in the next minor.
+ *
  * Click a locator robustly: a normal pointer click first, then an in-page
  * dispatch of the full mousedown/mouseup/click sequence when the pointer click
  * is not possible (an overlay covers the element, or it is a sticky clone the
@@ -725,12 +805,14 @@ async function waitForAuthenticated(world, timeout, expected = true) {
  */
 async function robustClick(locator) {
   try {
-    await locator.click({ timeout: 5000 });
+    await locator.click({ timeout: waitBudget(undefined, 'lookup') });
     return;
   } catch {
     // Fall through to the in-page dispatch.
   }
-  await locator.scrollIntoViewIfNeeded().catch(() => {});
+  // Deprecated (see above): the synthetic events stay only for the packs
+  // that still call robustClick.
+  await locator.scrollIntoViewIfNeeded().catch(() => false);
   await locator.evaluate((el) => {
     for (const type of ['mousedown', 'mouseup', 'click']) {
       el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
@@ -785,20 +867,20 @@ async function resolveFieldId(page, locator) {
  * @param {string} locator
  * @param {string} value - HTML or plain text.
  * @param {'set'|'append'} mode
+ * @param {number} [timeout] - How long the editor gets to register; default `waitBudget(undefined, 'step')`.
  * @returns {Promise<boolean>} Whether an editor instance was found and written.
  */
-async function setCkeditorData(page, locator, value, mode) {
+async function setCkeditorData(page, locator, value, mode, timeout) {
   const fieldId = await resolveFieldId(page, locator);
   if (!fieldId) return false;
-  try {
-    await page.waitForFunction((id) => {
-      const el = document.getElementById(id);
-      return !!(el && window.Drupal && Drupal.CKEditor5Instances
-        && Drupal.CKEditor5Instances.get(el.dataset.ckeditor5Id));
-    }, fieldId, { timeout: 15000 });
-  } catch {
-    // The editor never registered; the evaluate below reports it.
-  }
+  // The editor registers after Drupal.attachBehaviors; when it never does,
+  // the write below returns false and the step reports it.
+  await pollPage(page, (id) => {
+    const el = document.getElementById(id);
+    return !!(el && window.Drupal && Drupal.CKEditor5Instances
+      && Drupal.CKEditor5Instances.get(el.dataset.ckeditor5Id));
+  }, fieldId, timeout || waitBudget(undefined, 'step'));
+  // The editor's own API (rule 3.6), never the DOM.
   return page.evaluate(({ fieldId, value, mode }) => {
     const el = document.getElementById(fieldId);
     if (!el || !window.Drupal || !Drupal.CKEditor5Instances) return false;
@@ -945,6 +1027,9 @@ async function visitorStatus(url) {
 
 module.exports = {
   WAIT_TIMEOUT,
+  STATE_HINTS,
+  fail,
+  pageOf,
   VISIBLE_SUBMIT,
   LOGIN_FORM,
   MESSAGE_TYPES,

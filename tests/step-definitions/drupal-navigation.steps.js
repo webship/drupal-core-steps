@@ -8,14 +8,22 @@
 // neither element, and these steps say so.
 
 const { When, Then } = require('@cucumber/cucumber');
-const { waitForPageLoad, friendly } = require('webship-js/tests/step-definitions/webship');
 const {
+  waitForPageLoad,
+  clickLocator,
+  ifShown,
+} = require('webship-js/tests/step-definitions/webship');
+const {
+  fail,
   budget,
   navigate,
   waitForState,
   assertPresence,
-  robustClick,
 } = require('./drupal-helpers');
+
+// Where to look when the sidebar or the top bar is not there.
+const SIDEBAR_HINT = 'The Navigation module renders the sidebar for a user who may use it; a site on the Toolbar module has the toolbar instead (Then I should see the toolbar).';
+const TOP_BAR_HINT = 'The Navigation module renders the top bar above a content item for a user who may act on it: open a content item first.';
 
 const SELECTORS = {
   navigation: '#admin-toolbar',
@@ -52,9 +60,9 @@ function escapeRe(s) {
  */
 Then(/^the (?:navigation|admin) (?:toolbar|sidebar|menu) should( not)* list "([^"]*)"$/, async function (notCase, linkText) {
   const sidebar = this.page.locator(SELECTORS.navigation).first();
-  await assertPresence(sidebar, undefined, 'the navigation sidebar ("#admin-toolbar")', { attached: true });
+  await assertPresence(sidebar, undefined, 'the navigation sidebar ("#admin-toolbar")', { attached: true, world: this, hint: SIDEBAR_HINT });
   const link = sidebar.locator('a, button').filter({ hasText: new RegExp(`^\\s*${escapeRe(linkText)}\\s*$`) }).first();
-  await assertPresence(link, notCase, `a "${linkText}" link in the navigation sidebar`, { attached: true });
+  await assertPresence(link, notCase, `a "${linkText}" link in the navigation sidebar`, { attached: true, world: this, hint: 'Use the link text as the sidebar shows it; which links a role sees is the role\'s permissions.' });
 });
 
 /**
@@ -71,14 +79,17 @@ Then(/^the (?:navigation|admin) (?:toolbar|sidebar|menu) should( not)* list "([^
  */
 When(/^(I |we )*click "([^"]*)" in the (?:navigation|admin) (?:toolbar|sidebar|menu)$/, async function (pronounCase, linkText) {
   const sidebar = this.page.locator(SELECTORS.navigation).first();
-  await assertPresence(sidebar, undefined, 'the navigation sidebar ("#admin-toolbar")', { attached: true });
+  await assertPresence(sidebar, undefined, 'the navigation sidebar ("#admin-toolbar")', { attached: true, world: this, hint: SIDEBAR_HINT });
   const href = await sidebar.evaluate((nav, text) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
     const link = [...nav.querySelectorAll('a[href]')].find((a) => norm(a.textContent) === text);
     return link ? link.getAttribute('href') : null;
   }, linkText);
   if (!href) {
-    throw friendly(`No "${linkText}" link was found in the navigation sidebar.`);
+    throw fail(this, {
+      message: `No "${linkText}" link was found in the navigation sidebar.`,
+      hint: 'Use the link text as the sidebar shows it; check it first with: Then the navigation sidebar should list "<text>"',
+    });
   }
   await navigate(this, href);
 });
@@ -100,9 +111,9 @@ When(/^(I |we )*click "([^"]*)" in the (?:navigation|admin) (?:toolbar|sidebar|m
  */
 When(/^(I |we )*open the (?:top bar (?:page actions|more actions)(?: menu)?|more actions menu in the top bar)$/, async function (pronounCase) {
   const button = this.page.locator(SELECTORS.topBarActions).first();
-  await waitForState(button, 'visible', 'Expected the top bar\'s "More actions" button (the Navigation module renders it above a content item)');
+  await waitForState(button, 'visible', 'Expected the top bar\'s "More actions" button.', { world: this, hint: TOP_BAR_HINT });
   await waitForPageLoad(this.page, budget(this));
-  await robustClick(button);
+  await clickLocator(this.page, button, 'More actions', { world: this });
   await waitForPageLoad(this.page, budget(this));
 });
 
@@ -121,9 +132,9 @@ When(/^(I |we )*open the (?:top bar (?:page actions|more actions)(?: menu)?|more
  */
 Then(/^the top bar should( not)* offer the "([^"]*)" action$/, async function (notCase, actionText) {
   const topBar = this.page.locator(SELECTORS.topBar).first();
-  await assertPresence(topBar, undefined, 'the top bar (".top-bar")', { attached: true });
+  await assertPresence(topBar, undefined, 'the top bar (".top-bar")', { attached: true, world: this, hint: TOP_BAR_HINT });
   const action = topBar.locator('a, button').filter({ hasText: new RegExp(`^\\s*${escapeRe(actionText)}\\s*$`) }).first();
-  await assertPresence(action, notCase, `a "${actionText}" action in the top bar`, { attached: true });
+  await assertPresence(action, notCase, `a "${actionText}" action in the top bar`, { attached: true, world: this, hint: 'Use the label of a top bar action ("Edit", "Delete", "Revisions"); which actions show is the role\'s permissions.' });
 });
 
 /**
@@ -140,7 +151,7 @@ Then(/^the top bar should( not)* offer the "([^"]*)" action$/, async function (n
  */
 When(/^(I |we )*choose the "([^"]*)" action in the top bar$/, async function (pronounCase, actionText) {
   const topBar = this.page.locator(SELECTORS.topBar).first();
-  await assertPresence(topBar, undefined, 'the top bar (".top-bar")', { attached: true });
+  await assertPresence(topBar, undefined, 'the top bar (".top-bar")', { attached: true, world: this, hint: TOP_BAR_HINT });
   const target = await topBar.evaluate((bar, text) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
     const el = [...bar.querySelectorAll('a, button')].find((e) => norm(e.textContent) === text);
@@ -148,7 +159,7 @@ When(/^(I |we )*choose the "([^"]*)" action in the top bar$/, async function (pr
     return { href: el.tagName === 'A' ? el.getAttribute('href') : null, visible: el.offsetParent !== null };
   }, actionText);
   if (!target) {
-    throw friendly({
+    throw fail(this, {
       message: `No "${actionText}" action was found in the top bar.`,
       hint: 'Use the visible label of a top bar action ("Edit", "Delete", "View"); the top bar only renders on a content item for a user who may act on it.',
     });
@@ -158,10 +169,10 @@ When(/^(I |we )*choose the "([^"]*)" action in the top bar$/, async function (pr
     return;
   }
   if (!target.visible) {
-    const dots = this.page.locator(SELECTORS.topBarActions).first();
-    if (await dots.count()) await robustClick(dots);
+    // The action lives in the "More actions" dropdown: open it first.
+    await ifShown(this.page.locator(SELECTORS.topBarActions), this, (dots) => clickLocator(this.page, dots, 'More actions', { world: this }));
   }
-  await robustClick(topBar.locator('button').filter({ hasText: new RegExp(`^\\s*${escapeRe(actionText)}\\s*$`) }).first());
+  await clickLocator(this.page, topBar.locator('button').filter({ hasText: new RegExp(`^\\s*${escapeRe(actionText)}\\s*$`) }), actionText, { world: this });
   await waitForPageLoad(this.page, budget(this));
 });
 

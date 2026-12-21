@@ -150,8 +150,20 @@ const config = {
       loginWait: parseInt(process.env.DRUPAL_LOGIN_WAIT || '0', 10),
 
       // What "I wait out the form time limit" waits in front of the submit of
-      // any other protected form. Milliseconds.
+      // any other protected form. Milliseconds; 0 skips the wait.
       formWait: parseInt(process.env.DRUPAL_FORM_WAIT || '5000', 10),
+
+      // How long the steps wait, by kind (milliseconds; webship-js 2.0.22
+      // waitBudget): a lookup of something that should already be there, a
+      // step that runs an action and waits for its result, a page load or a
+      // batch. Every wait of the pack is one of these three; a step returns
+      // as soon as what it waits for is there. Raise them for a slow site
+      // with WEBSHIP_WAIT_LOOKUP, WEBSHIP_WAIT_STEP, WEBSHIP_WAIT_PAGE.
+      timeouts: {
+        lookup: parseInt(process.env.WEBSHIP_WAIT_LOOKUP || '5000', 10),
+        step: parseInt(process.env.WEBSHIP_WAIT_STEP || '10000', 10),
+        page: parseInt(process.env.WEBSHIP_WAIT_PAGE || '30000', 10),
+      },
 
       // How long a page gets to settle after a navigation (milliseconds); the
       // hooks' values are extra waits around scenarios and steps.
